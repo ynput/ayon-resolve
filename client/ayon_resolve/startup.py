@@ -23,7 +23,7 @@ app: object   # noqa: F821
 
 
 def ensure_installed_host():
-    """Install resolve host with openpype and return the registered host.
+    """Install resolve host with AYON and return the registered host.
 
     This function can be called multiple times without triggering an
     additional install.

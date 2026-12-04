@@ -325,7 +325,7 @@ class PublishableClip:
         kwargs (optional): additional data needed for rename=True (presets)
 
     Returns:
-        hiero.core.TrackItem: hiero track item object with openpype tag
+        hiero.core.TrackItem: hiero track item object with AYON tag
     """
     tag_data = {}
     types = {

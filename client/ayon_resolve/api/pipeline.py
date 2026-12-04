@@ -1,5 +1,5 @@
 """
-Basic avalon integration
+Basic AYON integration
 """
 import os
 import json
@@ -61,7 +61,7 @@ class ResolveHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     _app = None
 
     def install(self):
-        """Install resolve-specific functionality of avalon-core.
+        """Install resolve-specific functionality of AYON.
 
         This is where you install menus and register families, data
         and loaders into resolve.
@@ -236,8 +236,7 @@ def ls():
     need to implement a for-loop that then *yields* one Container at
     a time.
 
-    See the `container.json` schema for details on how it should look,
-    and the Maya equivalent, which is in `avalon.maya.pipeline`
+    See the `container.json` schema for details on how it should look.
     """
 
     # Media Pool instances from Load Media loader
@@ -290,7 +289,7 @@ def parse_container(timeline_item, validate=True):
 
     Args:
         timeline_item (resolve.TimelineItem): A containerized track item.
-        validate (bool)[optional]: validating with avalon scheme
+        validate (bool)[optional]: validating with container schema
 
     Returns:
         dict: The container schema data for input containerized track item.

@@ -16,7 +16,7 @@ from ayon_core.pipeline import (
     register_loader_plugin_path,
     register_creator_plugin_path,
     register_inventory_action_path,
-    AVALON_CONTAINER_ID,
+    AYON_CONTAINER_ID,
 )
 from ayon_core.pipeline.context_tools import (
     get_current_task_entity,
@@ -52,8 +52,6 @@ PUBLISH_PATH = os.path.join(PLUGINS_DIR, "publish")
 LOAD_PATH = os.path.join(PLUGINS_DIR, "load")
 CREATE_PATH = os.path.join(PLUGINS_DIR, "create")
 INVENTORY_PATH = os.path.join(PLUGINS_DIR, "inventory")
-
-AVALON_CONTAINERS = ":AVALON_CONTAINERS"
 
 
 class ResolveHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
@@ -213,8 +211,8 @@ def containerise(timeline_item,
     """
 
     data_imprint = OrderedDict({
-        "schema": "openpype:container-2.0",
-        "id": AVALON_CONTAINER_ID,
+        "schema": "ayon:container-3.0",
+        "id": AYON_CONTAINER_ID,
         "name": str(name),
         "namespace": str(namespace),
         "loader": str(loader),

@@ -2,7 +2,7 @@ import copy
 import re
 import uuid
 
-from ayon_core.pipeline.constants import AVALON_INSTANCE_ID
+from ayon_core.pipeline.constants import AYON_INSTANCE_ID
 from ayon_core.pipeline import (
     LoaderPlugin,
     Creator,
@@ -783,8 +783,7 @@ def get_editorial_publish_data(
         dict: Editorial publish data.
     """
     data = {
-        "id": AVALON_INSTANCE_ID,
-        "family": "editorial_pkg",
+        "id": AYON_INSTANCE_ID,
         "productType": "editorial_pkg",
         "productName": product_name,
         "folderPath": folder_path,

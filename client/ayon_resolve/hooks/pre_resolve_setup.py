@@ -17,6 +17,9 @@ class PreLaunchResolveSetup(PreLaunchHook):
     - `RESOLVE_SCRIPT_API`
     - `RESOLVE_SCRIPT_LIB`
 
+    Paths inside the Resolve install folder are derived from the launched
+    executable, so Resolve can be installed anywhere.
+
     It adds $RESOLVE_SCRIPT_API/Modules to PYTHONPATH.
 
     Additionally it sets up the Python home for Python 3 based on the
@@ -76,6 +79,16 @@ class PreLaunchResolveSetup(PreLaunchHook):
     def execute(self):
         current_platform = platform.system().lower()
 
+        # Windows: <install>/Resolve.exe
+        # Linux: <install>/bin/resolve
+        # macOS: <install>/Contents/MacOS/Resolve
+        executable = str(self.launch_context.executable)
+        executable = Path(shutil.which(executable) or executable).resolve()
+        if current_platform == "windows":
+            install_dir = executable.parent
+        else:
+            install_dir = executable.parents[1]
+
         programdata = self.launch_context.env.get("PROGRAMDATA", "")
         resolve_script_api_locations = {
             "windows": (
@@ -86,7 +99,7 @@ class PreLaunchResolveSetup(PreLaunchHook):
                 "/Library/Application Support/Blackmagic Design"
                 "/DaVinci Resolve/Developer/Scripting"
             ),
-            "linux": "/opt/resolve/Developer/Scripting",
+            "linux": install_dir / "Developer" / "Scripting",
         }
         resolve_script_api = Path(
             resolve_script_api_locations[current_platform]
@@ -99,15 +112,9 @@ class PreLaunchResolveSetup(PreLaunchHook):
         ] = resolve_script_api.as_posix()
 
         resolve_script_lib_dirs = {
-            "windows": (
-                "C:/Program Files/Blackmagic Design"
-                "/DaVinci Resolve/fusionscript.dll"
-            ),
-            "darwin": (
-                "/Applications/DaVinci Resolve/DaVinci Resolve.app"
-                "/Contents/Libraries/Fusion/fusionscript.so"
-            ),
-            "linux": "/opt/resolve/libs/Fusion/fusionscript.so",
+            "windows": install_dir / "fusionscript.dll",
+            "darwin": install_dir / "Libraries" / "Fusion" / "fusionscript.so",
+            "linux": install_dir / "libs" / "Fusion" / "fusionscript.so",
         }
         resolve_script_lib = Path(resolve_script_lib_dirs[current_platform])
         self.launch_context.env[
@@ -169,7 +176,7 @@ class PreLaunchResolveSetup(PreLaunchHook):
                 "/Library/Application Support/Blackmagic Design"
                 "/DaVinci Resolve/Fusion/Scripts/Comp"
             ),
-            "linux": "/opt/resolve/Fusion/Scripts/Comp",
+            "linux": install_dir / "Fusion" / "Scripts" / "Comp",
         }
         resolve_utility_scripts_dir = Path(
             resolve_utility_scripts_dirs[current_platform]

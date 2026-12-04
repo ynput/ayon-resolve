@@ -74,6 +74,16 @@ def get_resolve_module():
             sys.exit()
     # assign global var and return
     bmdvr = bmd.scriptapp("Resolve")
+    if bmdvr is None:
+        raise RuntimeError(
+            "Unable to connect to DaVinci Resolve through its scripting API."
+            " Make sure that:\n"
+            "- DaVinci Resolve is running.\n"
+            "- You are using DaVinci Resolve Studio. The free version does"
+            " not support external scripting.\n"
+            "- 'External scripting using' is set to 'Local' in DaVinci"
+            " Resolve Preferences > System > General."
+        )
     bmdvf = bmd.scriptapp("Fusion")
     set_resolve_module(bmdvr, bmdvf)
 

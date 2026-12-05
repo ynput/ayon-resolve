@@ -16,7 +16,7 @@ class PreLaunchResolveStartup(PreLaunchHook):
     launch_types = {LaunchTypes.local}
 
     def execute(self):
-        # Set the openpype prelaunch startup script path for easy access
+        # Set the AYON prelaunch startup script path for easy access
         # in the LUA .scriptlib code
         script_path = os.path.join(RESOLVE_ADDON_ROOT, "startup.py")
         key = "AYON_RESOLVE_STARTUP_SCRIPT"

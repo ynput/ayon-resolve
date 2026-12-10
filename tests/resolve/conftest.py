@@ -19,6 +19,14 @@ import pytest
 
 CONNECT_TIMEOUT = 120
 
+# Test media, made once ('resources/README.md'): Resolve reads ProRes and
+# PNG on Windows, macOS and Linux.
+RESOURCES = os.path.join(os.path.dirname(__file__), "resources")
+MOVIE = os.path.join(RESOURCES, "clip.mov")
+SEQUENCE_DIR = os.path.join(RESOURCES, "sequence")
+FIRST_FRAME = 1001
+LAST_FRAME = 1012
+
 
 def _scriptapp():
     try:
@@ -108,38 +116,28 @@ def resolve_project(resolve_app):
 
 
 @pytest.fixture(scope="session")
-def ffmpeg():
-    path = os.environ.get("FFMPEG") or shutil.which("ffmpeg")
-    if not path:
-        pytest.skip("`ffmpeg` not found, set FFMPEG")
-    return path
+def make_media(tmp_path_factory):
+    """Copy a test media from 'resources' under a name, return its path.
 
-
-@pytest.fixture(scope="session")
-def make_media(tmp_path_factory, ffmpeg):
-    """Write a short test movie or image sequence, return its path.
-
-    'name' is the file name; a '%04d' in it makes a sequence starting at
-    1001 and the path to import has the '%04d'.
+    'name' is the file name. A '%04d' in it makes an image sequence of
+    frames FIRST_FRAME to LAST_FRAME and the path to import keeps the
+    '%04d'; any other name is a ProRes movie. Each call copies into a
+    folder of its own, so names may repeat.
     """
     root = tmp_path_factory.mktemp("media")
 
-    def _make(name, frames=24):
+    def _make(name):
         folder = root / uuid.uuid4().hex[:6]
         folder.mkdir()
         path = str(folder / name)
-        args = [
-            ffmpeg, "-v", "error", "-y",
-            "-f", "lavfi",
-            "-i", "testsrc=size=320x180:rate=24",
-            "-frames:v", str(frames),
-        ]
         if "%04d" in name:
-            args += ["-start_number", "1001"]
+            for frame in range(FIRST_FRAME, LAST_FRAME + 1):
+                source = "frame.{:04d}.png".format(frame)
+                shutil.copyfile(
+                    os.path.join(SEQUENCE_DIR, source), path % frame
+                )
         else:
-            # ProRes: Resolve decodes it on Windows, macOS and Linux
-            args += ["-c:v", "prores_ks", "-profile:v", "0"]
-        subprocess.run(args + [path], check=True, capture_output=True)
+            shutil.copyfile(MOVIE, path)
         return path
 
     return _make
@@ -152,7 +150,7 @@ def timeline(resolve_project, make_media):
     'add_clips(names)' makes one media per name, puts them on track 1
     one after the other and returns the timeline items. A name with a
     '%04d' is an image sequence; Resolve names it
-    'plate.[1001-1024].png'. 'rename' maps a clip index to a new
+    'plate.[1001-1012].png'. 'rename' maps a clip index to a new
     timeline item name, as typed in the Edit page.
     """
     media_pool = resolve_project.GetMediaPool()
@@ -165,8 +163,8 @@ def timeline(resolve_project, make_media):
             if "%04d" in name:
                 imported = media_pool.ImportMedia([{
                     "FilePath": path,
-                    "StartIndex": 1001,
-                    "EndIndex": 1024,
+                    "StartIndex": FIRST_FRAME,
+                    "EndIndex": LAST_FRAME,
                 }])
             else:
                 imported = media_pool.ImportMedia([path])

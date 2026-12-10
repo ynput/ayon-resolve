@@ -15,7 +15,7 @@ import importlib.util
 import os
 
 import pytest
-from conftest import StubCreateContext
+from conftest import FIRST_FRAME, LAST_FRAME, StubCreateContext
 
 CREATE_PLUGIN = os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
@@ -135,7 +135,7 @@ def assert_matches_hierarchy_extractor(folder_path):
 @pytest.mark.parametrize(
     "media_name, folder_name",
     [
-        # Resolve names an image sequence 'plate.[1001-1024].png'
+        # Resolve names an image sequence 'plate.[1001-1012].png'
         ("plate.%04d.png", "plate"),
         ("plate_%04d.png", "plate"),
         ("my plate (v2).mov", "my_plate_v2"),
@@ -218,13 +218,13 @@ def test_rename_off_dotted_number_kept(timeline, run_create):
 
 @pytest.mark.xfail(
     strict=True,
-    reason="#151: a sequence named only by its frames, '[1001-1024].png',"
+    reason="#151: a sequence named only by its frames, '[1001-1012].png',"
     " becomes a shot folder 'png' (the regex leaves '.png', which"
     " os.path.splitext takes for a name without extension)",
 )
 def test_rename_off_frames_only_sequence(timeline, run_create):
     (item,) = timeline.add_clips(["%04d.png"])
-    assert item.GetName() == "[1001-1024].png"
+    assert item.GetName() == "[{}-{}].png".format(FIRST_FRAME, LAST_FRAME)
 
     shots = run_create(clipRename=False)
 

@@ -36,9 +36,10 @@ What the runner needs:
 - **uv**: runs pytest in Python 3.11 (`--python`) with
   `requirements-resolve.txt`. Without uv, pytest runs in the Python
   that runs the runner, which must have those packages.
-- **ffmpeg** (`FFMPEG` or `PATH`): makes the test media, ProRes movies
-  and PNG sequences, which Resolve reads on every platform; tests that
-  need media are skipped without it.
+
+The test media is committed in `tests/resolve/resources` (a ProRes movie
+and a PNG sequence, which Resolve reads on every platform) and copied
+under the names the tests need, so no tool makes media during the run.
 
 ## Platforms
 

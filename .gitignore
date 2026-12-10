@@ -163,3 +163,6 @@ Temporary Items
 
 # ignore mkdocs build
 site/
+
+# results of tests/run_resolve_tests.py
+tests/.results/

@@ -5,10 +5,10 @@ import os
 import json
 import uuid
 import contextlib
-import tempfile
 from typing import List, Dict, Any
 
 import opentimelineio as otio
+from ayon_api import slugify_string
 
 from ayon_core.lib import Logger
 from ayon_core.pipeline.editorial import (
@@ -19,7 +19,7 @@ from ayon_core.pipeline.context_tools import (
     get_current_project_name,
     get_current_task_entity
 )
-from ayon_core.pipeline.tempdir import create_custom_tempdir
+from ayon_core.pipeline.tempdir import get_temp_dir
 
 from . import constants
 from ..otio import davinci_export as otio_export
@@ -1212,10 +1212,8 @@ def _get_otio_temp_file(timeline=None) -> str:
 
     timeline_name = timeline.GetName()
 
-    # get custom staging dir
-    custom_temp_dir = create_custom_tempdir(project_name, None)
     staging_dir = os.path.normpath(
-        tempfile.mkdtemp(prefix="resolve_otio_tmp_", dir=custom_temp_dir)
+        get_temp_dir(project_name, prefix="resolve_otio_tmp_")
     )
     return os.path.join(
         staging_dir, f"{timeline_name}.otio"
@@ -1518,3 +1516,20 @@ def set_project_resolution(task_entity=None):
             f" by Resolve, attempt to set {pixel_aspect_ratio},"
             f" supported are {tuple(SUPPORTED_PIXEL_ASPECTS.keys())}."
         )
+
+
+def get_folder_name_from_clip_name(clip_name: str) -> str:
+    """Return a valid AYON folder name from a timeline item name.
+
+    Removes the frame range and extension of a media name and slugifies
+    the rest the same way the publish hierarchy integration does.
+
+    Example:
+        >>> get_folder_name_from_clip_name("plate.[1001-1100].exr")
+        'plate'
+        >>> get_folder_name_from_clip_name("my plate (v2).mov")
+        'my_plate_v2'
+
+    """
+    name = re.sub(r"[._]?\[\d+-\d+\]", "", clip_name)
+    return slugify_string(os.path.splitext(name)[0])

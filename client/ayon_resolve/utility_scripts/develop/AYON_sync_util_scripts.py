@@ -8,7 +8,7 @@ from ayon_core.pipeline import install_host
 def main(env):
     from ayon_resolve.utils import setup
     import ayon_resolve.api as bmdvr
-    # Registers openpype's Global pyblish plugins
+    # Registers AYON's global pyblish plugins
     install_host(bmdvr)
     setup(env)
 

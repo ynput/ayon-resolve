@@ -443,7 +443,9 @@ class PublishableClip:
         if self.rename:
             self.tag_data["asset"] = new_name
         else:
-            self.tag_data["asset"] = self.ti_name
+            self.tag_data["asset"] = lib.get_folder_name_from_clip_name(
+                self.ti_name
+            )
 
         # AYON unique identifier
         folder_path = "/{}/{}".format(

@@ -2,11 +2,13 @@
 
 Resolve runs its scripts in a separate Python process, like the AYON
 menu does, so pytest runs outside Resolve and talks to it through
-'DaVinciResolveScript'. The tests start Resolve when none answers and
-quit it at the end.
+'DaVinciResolveScript'. The tests start Resolve when none answers,
+headless ('-nogui') unless '--gui' is given, and quit it at the end.
+Works on Windows, macOS and Linux.
 
     python tests/run_resolve_tests.py
     python tests/run_resolve_tests.py --core ../ayon-core
+    python tests/run_resolve_tests.py --gui
     python tests/run_resolve_tests.py -- -k rename_off
 
 Arguments after '--' go to pytest. The exit code is pytest's.
@@ -24,38 +26,44 @@ RESOLVE_TESTS = os.path.join(TESTS_DIR, "resolve")
 REQUIREMENTS = os.path.join(TESTS_DIR, "requirements-resolve.txt")
 RESULTS_DIR = os.path.join(TESTS_DIR, ".results")
 
-# Same locations as 'client/ayon_resolve/hooks/pre_resolve_setup.py'
-SCRIPT_API = {
-    "windows": (
-        "{PROGRAMDATA}/Blackmagic Design/DaVinci Resolve/Support"
-        "/Developer/Scripting"
-    ),
-    "darwin": (
-        "/Library/Application Support/Blackmagic Design/DaVinci Resolve"
-        "/Developer/Scripting"
-    ),
-    "linux": "/opt/resolve/Developer/Scripting",
-}
-SCRIPT_LIB = {
-    "windows": (
-        "C:/Program Files/Blackmagic Design/DaVinci Resolve/fusionscript.dll"
-    ),
-    "darwin": (
-        "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents"
-        "/Libraries/Fusion/fusionscript.so"
-    ),
-    "linux": "/opt/resolve/libs/Fusion/fusionscript.so",
-}
-EXECUTABLE = {
-    "windows": (
-        "C:/Program Files/Blackmagic Design/DaVinci Resolve/Resolve.exe"
-    ),
-    "darwin": (
-        "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents/MacOS"
-        "/Resolve"
-    ),
-    "linux": "/opt/resolve/bin/resolve",
-}
+def resolve_locations(system, environ):
+    """Scripting API folder, scripting library and executable of Resolve.
+
+    The default install locations, as in Blackmagic's scripting README and
+    'client/ayon_resolve/hooks/pre_resolve_setup.py'. None for a platform
+    Resolve does not run on.
+    """
+    if system == "windows":
+        program_data = environ.get("PROGRAMDATA") or "C:\\ProgramData"
+        program_files = environ.get("PROGRAMFILES") or "C:\\Program Files"
+        install = os.path.join(
+            program_files, "Blackmagic Design", "DaVinci Resolve"
+        )
+        return {
+            "api": os.path.join(
+                program_data, "Blackmagic Design", "DaVinci Resolve",
+                "Support", "Developer", "Scripting",
+            ),
+            "lib": os.path.join(install, "fusionscript.dll"),
+            "executable": os.path.join(install, "Resolve.exe"),
+        }
+    if system == "darwin":
+        app = "/Applications/DaVinci Resolve/DaVinci Resolve.app/Contents"
+        return {
+            "api": (
+                "/Library/Application Support/Blackmagic Design"
+                "/DaVinci Resolve/Developer/Scripting"
+            ),
+            "lib": app + "/Libraries/Fusion/fusionscript.so",
+            "executable": app + "/MacOS/Resolve",
+        }
+    if system == "linux":
+        return {
+            "api": "/opt/resolve/Developer/Scripting",
+            "lib": "/opt/resolve/libs/Fusion/fusionscript.so",
+            "executable": "/opt/resolve/bin/resolve",
+        }
+    return None
 
 
 def _client_folder(candidates):
@@ -102,6 +110,11 @@ def main():
         "--resolve", help="Resolve executable, started when none answers"
     )
     parser.add_argument(
+        "--gui",
+        action="store_true",
+        help="start Resolve with its window (default: '-nogui', headless)",
+    )
+    parser.add_argument(
         "--python",
         default="3.11",
         help="Python version for uv (default: 3.11, as the AYON launcher)",
@@ -109,20 +122,33 @@ def main():
     args = parser.parse_args(argv)
 
     system = platform.system().lower()
+    locations = resolve_locations(system, os.environ)
+    if locations is None:
+        print("DaVinci Resolve does not run on {}".format(platform.system()))
+        return 2
+
     core_client = find_core_client(args.core)
     if not core_client:
         print("ayon-core not found: pass --core or set AYON_CORE_ROOT")
         return 2
 
     env = dict(os.environ)
-    script_api = SCRIPT_API[system].format(
-        PROGRAMDATA=env.get("PROGRAMDATA", "")
-    )
-    env.setdefault("RESOLVE_SCRIPT_API", script_api)
-    env.setdefault("RESOLVE_SCRIPT_LIB", SCRIPT_LIB[system])
-    env.setdefault(
-        "RESOLVE_EXECUTABLE", args.resolve or EXECUTABLE[system]
-    )
+    env.setdefault("RESOLVE_SCRIPT_API", locations["api"])
+    env.setdefault("RESOLVE_SCRIPT_LIB", locations["lib"])
+    if args.resolve:
+        env["RESOLVE_EXECUTABLE"] = args.resolve
+    env.setdefault("RESOLVE_EXECUTABLE", locations["executable"])
+    for key in ("RESOLVE_SCRIPT_API", "RESOLVE_SCRIPT_LIB"):
+        if not os.path.exists(env[key]):
+            print(
+                "{} not found: {}\nIs DaVinci Resolve Studio installed?"
+                " Set {} for another install location.".format(
+                    key, env[key], key
+                )
+            )
+            return 2
+    if args.gui:
+        env["RESOLVE_TESTS_GUI"] = "1"
     paths = [
         os.path.join(REPO_ROOT, "client"),
         core_client,

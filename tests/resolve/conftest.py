@@ -2,9 +2,11 @@
 
 The tests run outside Resolve, like the AYON menu, and connect through
 'DaVinciResolveScript' (Preferences > System > General > External
-scripting using: Local). A Resolve that does not answer is started and
-quit at the end. The tests work in a throwaway project that is deleted
-afterwards; the project open before is loaded back.
+scripting using: Local). A Resolve that does not answer is started
+headless ('-nogui': no window, the scripting API works the same) and quit
+at the end; RESOLVE_TESTS_GUI=1 starts it with its window. A Resolve that
+already runs is used as it is. The tests work in a throwaway project that
+is deleted afterwards; the project open before is loaded back.
 """
 import os
 import shutil
@@ -39,16 +41,28 @@ def resolve_app():
         executable = os.environ.get("RESOLVE_EXECUTABLE")
         if not executable or not os.path.exists(executable):
             pytest.exit(
-                "No Resolve answers and RESOLVE_EXECUTABLE is not set",
+                "No Resolve answers and its executable is not found:"
+                " {!r}; pass --resolve or set RESOLVE_EXECUTABLE".format(
+                    executable
+                ),
                 returncode=2,
             )
+        args = [executable]
+        if os.environ.get("RESOLVE_TESTS_GUI") != "1":
+            args.append("-nogui")
         process = subprocess.Popen(
-            [executable],
+            args,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         deadline = time.time() + CONNECT_TIMEOUT
         while app is None and time.time() < deadline:
+            if process.poll() is not None:
+                pytest.exit(
+                    "Resolve ended with code {} before it answered"
+                    " scripts: {}".format(process.returncode, " ".join(args)),
+                    returncode=2,
+                )
             time.sleep(2)
             app = _scriptapp()
         if app is None:
@@ -123,7 +137,8 @@ def make_media(tmp_path_factory, ffmpeg):
         if "%04d" in name:
             args += ["-start_number", "1001"]
         else:
-            args += ["-c:v", "mjpeg"]
+            # ProRes: Resolve decodes it on Windows, macOS and Linux
+            args += ["-c:v", "prores_ks", "-profile:v", "0"]
         subprocess.run(args + [path], check=True, capture_output=True)
         return path
 
@@ -167,7 +182,11 @@ def timeline(resolve_project, make_media):
 
         items = state.timeline.GetItemListInTrack("video", 1)
         for index, new_name in (rename or {}).items():
-            assert items[index].SetName(new_name)
+            if not items[index].SetName(new_name):
+                pytest.skip(
+                    "Resolve cannot rename timeline items"
+                    " (TimelineItem.SetName)"
+                )
         if color:
             for item in items:
                 item.SetClipColor(color)

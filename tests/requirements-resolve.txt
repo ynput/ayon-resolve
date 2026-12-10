@@ -1,0 +1,19 @@
+# Installed by `uv run` for the Python that runs pytest outside Resolve.
+# ayon-core client imports
+pyblish-base>=1.8.11
+clique==1.6.*
+ayon-python-api>=1.0.0
+structlog
+six
+jsonschema
+platformdirs
+semver
+arrow
+speedcopy
+qtpy
+qtawesome
+PySide6
+# ayon-resolve client imports
+opentimelineio>=0.16
+# test runner
+pytest>=8

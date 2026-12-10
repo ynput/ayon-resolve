@@ -8,6 +8,7 @@ import contextlib
 from typing import List, Dict, Any
 
 import opentimelineio as otio
+from ayon_api import slugify_string
 
 from ayon_core.lib import Logger
 from ayon_core.pipeline.editorial import (
@@ -1515,3 +1516,20 @@ def set_project_resolution(task_entity=None):
             f" by Resolve, attempt to set {pixel_aspect_ratio},"
             f" supported are {tuple(SUPPORTED_PIXEL_ASPECTS.keys())}."
         )
+
+
+def get_folder_name_from_clip_name(clip_name: str) -> str:
+    """Return a valid AYON folder name from a timeline item name.
+
+    Removes the frame range and extension of a media name and slugifies
+    the rest the same way the publish hierarchy integration does.
+
+    Example:
+        >>> get_folder_name_from_clip_name("plate.[1001-1100].exr")
+        'plate'
+        >>> get_folder_name_from_clip_name("my plate (v2).mov")
+        'my_plate_v2'
+
+    """
+    name = re.sub(r"[._]?\[\d+-\d+\]", "", clip_name)
+    return slugify_string(os.path.splitext(name)[0])

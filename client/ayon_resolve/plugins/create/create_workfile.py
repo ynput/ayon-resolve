@@ -6,6 +6,7 @@ from ayon_core.pipeline import (
     AutoCreator,
     CreatedInstance,
 )
+from ayon_core.lib import MaterialSymbolsIcon
 
 from ayon_resolve.api import lib
 
@@ -18,6 +19,7 @@ class CreateWorkfile(AutoCreator):
     label = "Workfile"
     product_base_type = "workfile"
     product_type = product_base_type
+    icon = MaterialSymbolsIcon("home_repair_service")
 
     default_variant = "Main"
 

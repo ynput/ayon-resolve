@@ -27,7 +27,8 @@ What the runner needs:
   External scripting using: **Local**. The free Resolve does not answer
   scripts from outside. Close Resolve before the run: the tests then
   start it headless (`-nogui`) and quit it at the end. `--gui` starts it
-  with its window, to watch or debug. A Resolve that already runs is
+  with its window, to watch or debug; so does setting `RESOLVE_TESTS_GUI`
+  to anything but `0`, `false`, `no` or `off`. A Resolve that already runs is
   used as it is, window included, and only one Resolve can run at a
   time. See "Safety" below before running against a Resolve you work in.
 - **ayon-core**: `--core`, `AYON_CORE_ROOT`, the launcher's ayon-core

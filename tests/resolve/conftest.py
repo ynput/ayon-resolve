@@ -4,8 +4,9 @@ The tests run outside Resolve, like the AYON menu, and connect through
 'DaVinciResolveScript' (Preferences > System > General > External
 scripting using: Local). A Resolve that does not answer is started
 headless ('-nogui': no window, the scripting API works the same) and quit
-at the end; RESOLVE_TESTS_GUI=1 starts it with its window. A Resolve that
-already runs is used as it is. The tests work in a throwaway project that
+at the end; setting RESOLVE_TESTS_GUI (to anything but 0, false, no or
+off) starts it with its window. A Resolve that already runs is used as it
+is. The tests work in a throwaway project that
 is deleted afterwards; the project open before is loaded back.
 """
 import os
@@ -33,6 +34,12 @@ MOVIE = os.path.join(RESOURCES, "clip.mov")
 SEQUENCE_DIR = os.path.join(RESOURCES, "sequence")
 FIRST_FRAME = 1001
 LAST_FRAME = 1012
+
+
+def _gui_requested():
+    """RESOLVE_TESTS_GUI set to a value that is not an 'off' one."""
+    value = os.environ.get("RESOLVE_TESTS_GUI", "").strip().lower()
+    return value not in ("", "0", "false", "no", "off")
 
 
 def _scriptapp():
@@ -90,7 +97,7 @@ def resolve_session():
                 returncode=2,
             )
         args = [executable]
-        if os.environ.get("RESOLVE_TESTS_GUI") != "1":
+        if not _gui_requested():
             args.append("-nogui")
         process = subprocess.Popen(
             args,

@@ -2,7 +2,7 @@ import copy
 import re
 import uuid
 
-from ayon_core.pipeline.constants import AVALON_INSTANCE_ID
+from ayon_core.pipeline.constants import AYON_INSTANCE_ID
 from ayon_core.pipeline import (
     LoaderPlugin,
     Creator,
@@ -325,7 +325,7 @@ class PublishableClip:
         kwargs (optional): additional data needed for rename=True (presets)
 
     Returns:
-        hiero.core.TrackItem: hiero track item object with openpype tag
+        hiero.core.TrackItem: hiero track item object with AYON tag
     """
     tag_data = {}
     types = {
@@ -785,8 +785,7 @@ def get_editorial_publish_data(
         dict: Editorial publish data.
     """
     data = {
-        "id": AVALON_INSTANCE_ID,
-        "family": "editorial_pkg",
+        "id": AYON_INSTANCE_ID,
         "productType": "editorial_pkg",
         "productName": product_name,
         "folderPath": folder_path,

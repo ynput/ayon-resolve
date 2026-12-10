@@ -176,7 +176,7 @@ def main():
     uv = shutil.which("uv")
     if uv:
         cmd = [
-            uv, "run", "--no-project", "--quiet",
+            uv, "run", "--no-project",
             "--python", args.python,
             "--with-requirements", REQUIREMENTS,
             "python", *pytest_cmd,

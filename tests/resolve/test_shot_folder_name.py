@@ -7,9 +7,11 @@ Core's 'ExtractHierarchyToAYON' creates each folder under
 exists under another path and the publish fails with a KeyError.
 
 The creators run on real Resolve timelines with a stub create context,
-without a server. The 'xfail(strict=True)' tests are open review points
-of ynput/ayon-resolve#151: they turn into failures once fixed, so the
-mark can be dropped.
+without a server. The 'xfail(strict=True, raises=AssertionError)' tests
+are open review points of ynput/ayon-resolve#151: they turn into failures
+once fixed, so the mark can be dropped. 'raises' keeps a broken setup, or
+Resolve naming a clip differently, from counting as the expected failure;
+a precondition that does not hold is 'pytest.fail', not an assert.
 """
 import importlib.util
 import os
@@ -27,7 +29,6 @@ CREATE_PLUGIN = os.path.join(
 )
 
 SHOT_ID = "io.ayon.creators.resolve.shot"
-PLATE_ID = "io.ayon.creators.resolve.plate"
 CLIP_ID = "io.ayon.creators.resolve.clip"
 
 # Server defaults of 'CreateShotClip' ('server/settings.py')
@@ -115,15 +116,21 @@ def run_create(create_module):
 
 
 def folder_names(folder_path):
-    return [name for name in folder_path.split("/") if name]
+    """Names of the folders of '/a/b/c', an empty one included."""
+    return folder_path.split("/")[1:]
 
 
 def assert_matches_hierarchy_extractor(folder_path):
-    """The path 'ExtractHierarchyToAYON' creates is the instance's path."""
+    """The path 'ExtractHierarchyToAYON' creates is the instance's path.
+
+    Mirrors the plugin of ayon-core, which slugifies the name of every
+    folder with 'slugify_string' and then finds the instances by their
+    'folderPath'; it does not run it. Core changing that needs this
+    to follow.
+    """
     from ayon_api import slugify_string
 
     names = folder_names(folder_path)
-    assert names, folder_path
     assert all(names), "empty folder name in {!r}".format(folder_path)
     slugged = "/" + "/".join(slugify_string(name) for name in names)
     assert slugged == folder_path
@@ -182,15 +189,16 @@ def test_rename_off_selected_clips_only(timeline, run_create):
 
 def test_rename_off_renamed_timeline_item(timeline, run_create):
     """A name typed on the timeline is used, not the media name."""
-    timeline.add_clips(["A001_C002_v001.mov"], rename={0: "sh010"})
+    timeline.add_clips(["A001_C002_v001.mov"], rename={0: "sh 010"})
 
     shots = run_create(clipRename=False)
 
-    assert list(shots) == ["/shots/sq01/sh010"]
+    assert list(shots) == ["/shots/sq01/sh_010"]
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="#151: os.path.splitext strips any dotted suffix, not only a"
     " media extension, so 'sh010.v1' and 'sh010.v2' share 'sh010'",
 )
@@ -206,6 +214,7 @@ def test_rename_off_dotted_names_stay_apart(timeline, run_create):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="#151: 'shot.010' loses '.010' as if it were an extension",
 )
 def test_rename_off_dotted_number_kept(timeline, run_create):
@@ -218,22 +227,44 @@ def test_rename_off_dotted_number_kept(timeline, run_create):
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
     reason="#151: a sequence named only by its frames, '[1001-1012].png',"
     " becomes a shot folder 'png' (the regex leaves '.png', which"
     " os.path.splitext takes for a name without extension)",
 )
 def test_rename_off_frames_only_sequence(timeline, run_create):
     (item,) = timeline.add_clips(["%04d.png"])
-    assert item.GetName() == "[{}-{}].png".format(FIRST_FRAME, LAST_FRAME)
+    expected = "[{}-{}].png".format(FIRST_FRAME, LAST_FRAME)
+    if item.GetName() != expected:
+        pytest.fail("Resolve names the sequence {!r}".format(item.GetName()))
 
     shots = run_create(clipRename=False)
 
+    assert len(shots) == 1, shots
     (folder_path,) = shots
-    assert folder_names(folder_path)[-1] != "png"
+    assert_matches_hierarchy_extractor(folder_path)
+    assert folder_names(folder_path)[-1] not in ("", "png"), folder_path
 
 
 @pytest.mark.xfail(
     strict=True,
+    raises=AssertionError,
+    reason="#151: a name made only of characters that slugify drops,"
+    " like '\u2605', gives an empty folder name: '/shots/sq01/'",
+)
+def test_rename_off_name_without_usable_characters(timeline, run_create):
+    timeline.add_clips(["\u2605.mov"])
+
+    shots = run_create(clipRename=False)
+
+    assert len(shots) == 1, shots
+    (folder_path,) = shots
+    assert_matches_hierarchy_extractor(folder_path)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
     reason="#151 'Not changed': hierarchy tokens are not slugified, a"
     " '-' in a parent folder name keeps the KeyError",
 )
@@ -246,21 +277,49 @@ def test_rename_off_parent_folder_with_dash(timeline, run_create):
         sequence="seq-01",
     )
 
+    assert len(shots) == 1, shots
     (folder_path,) = shots
     assert_matches_hierarchy_extractor(folder_path)
+
+
+@pytest.mark.xfail(
+    strict=True,
+    raises=KeyError,
+    reason="Not changed by #151, the same on develop: with vertical sync"
+    " and rename off each clip names its own folder, so a clip on the"
+    " other track gets none of the hero clip's shot instances and the"
+    " creator raises KeyError",
+)
+def test_rename_off_vertical_sync(timeline, run_create):
+    timeline.add_clips(["hero.mov"])
+    timeline.add_clip_on_track("second.mov", 2)
+
+    run_create(clipRename=False, vSyncOn=True, vSyncTrack="Video 1")
+
+
+def test_rename_on_vertical_sync(timeline, run_create):
+    """Vertical sync names the clip of the other track as the hero clip."""
+    timeline.add_clips(["hero.mov"])
+    timeline.add_clip_on_track("second.mov", 2)
+
+    shots = run_create(clipRename=True, vSyncOn=True, vSyncTrack="Video 1")
+
+    assert sorted(shots) == ["/shots/sq01/Video_1sq01sh010"]
 
 
 # --- Rename on: unchanged by #151 ---
 
 
 def test_rename_on_uses_clip_name_template(timeline, run_create):
+    """'clipName' '{track}{sequence}{shot}' names the shots, not the media."""
     timeline.add_clips(["my plate (v2).mov", "A001_C002_v001.mov"])
 
     shots = run_create(clipRename=True)
 
-    names = sorted(folder_names(path)[-1] for path in shots)
-    assert len(names) == 2
-    assert all("plate" not in name and "A001" not in name for name in names)
+    assert sorted(shots) == [
+        "/shots/sq01/Video_1sq01sh010",
+        "/shots/sq01/Video_1sq01sh020",
+    ]
     for folder_path in shots:
         assert_matches_hierarchy_extractor(folder_path)
 

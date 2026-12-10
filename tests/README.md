@@ -29,12 +29,13 @@ What the runner needs:
   start it headless (`-nogui`) and quit it at the end. `--gui` starts it
   with its window, to watch or debug. A Resolve that already runs is
   used as it is, window included, and only one Resolve can run at a
-  time.
+  time. See "Safety" below before running against a Resolve you work in.
 - **ayon-core**: `--core`, `AYON_CORE_ROOT`, the launcher's ayon-core
   (`ayon run`), or an `ayon-core` checkout next to this repository (or
   next to a parent folder, for worktrees).
 - **uv**: runs pytest in Python 3.11 (`--python`) with
-  `requirements-resolve.txt`. Without uv, pytest runs in the Python
+  `requirements-resolve.txt`; the first run downloads them, PySide6
+  included, which takes a while. Without uv, pytest runs in the Python
   that runs the runner, which must have those packages.
 
 The test media is committed in `tests/resolve/resources` (a ProRes movie
@@ -58,24 +59,36 @@ found.
 
 Tested with Resolve Studio 21.2 on macOS, headless and with its window.
 Windows and Linux use the same code with their own paths, not run yet.
-Tests that rename timeline items are skipped when Resolve cannot
-(`TimelineItem.SetName` is in the API of Resolve 20.3).
+
+## Safety
+
+The tests create a project, `ayon_tests_<id>`, in the current Resolve
+database and delete it at the end; leftovers of a run that was killed
+are deleted at the next start. They refuse to run on a database that is
+not a Disk database, so test projects do not reach a shared one.
+
+When the tests start Resolve themselves, nothing of yours is open and
+there is nothing to lose. On a Resolve that already runs, creating the
+test project closes the open project: the tests save a named project
+first and load it back at the end (it must be in the current project
+folder). An unsaved "Untitled Project" cannot be saved by script (Resolve
+asks for a name and blocks), so the tests stop without touching anything
+when it has timelines, and replace it when it is empty.
 
 ## How it works
 
 Resolve runs its scripts in a separate Python process, as the AYON
 menu does, so pytest runs outside Resolve and connects through
-`DaVinciResolveScript` (`RESOLVE_SCRIPT_API`, `RESOLVE_SCRIPT_LIB`, set
-by the runner like `hooks/pre_resolve_setup.py` does). The connection is
-set as `ayon_resolve.api.bmdvr`, so the addon's code talks to the same
-Resolve.
-
-The tests work in a new project, `ayon_tests_<id>`, which is deleted at
-the end; the project open before is loaded back. An unsaved
-"Untitled Project" is left, so save your work before running against a
-Resolve you use.
+`DaVinciResolveScript`. The runner sets `RESOLVE_SCRIPT_API` and
+`RESOLVE_SCRIPT_LIB` like `hooks/pre_resolve_setup.py` does, and
+`RESOLVE_TESTS_GUI=1` for `--gui`. The connection is set as
+`ayon_resolve.api.bmdvr`, so the addon's code talks to the same Resolve.
 
 The creators run with a stub create context, without a server, as in
-ayon-hiero's `tests/hiero`. Tests marked `xfail(strict=True)` describe
-known problems: they fail once the problem is fixed, so the mark can be
-dropped.
+ayon-hiero's `tests/hiero`. The hierarchy check mirrors what core's
+`ExtractHierarchyToAYON` does (it slugifies every folder name); it does
+not run that plugin.
+
+Tests marked `xfail(strict=True, raises=...)` describe known problems:
+they fail once the problem is fixed, so the mark can be dropped. `raises`
+keeps a broken setup from counting as the expected failure.

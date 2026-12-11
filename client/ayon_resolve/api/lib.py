@@ -1518,18 +1518,29 @@ def set_project_resolution(task_entity=None):
         )
 
 
-def get_folder_name_from_clip_name(clip_name: str) -> str:
+def get_folder_name_from_clip_name(clip_name: str, media_name: str) -> str:
     """Return a valid AYON folder name from a timeline item name.
 
-    Removes the frame range and extension of a media name and slugifies
-    the rest the same way the publish hierarchy integration does.
+    Removes the frame range of a media name, and the extension when it is
+    the extension of the clip's media file, then slugifies the rest the
+    same way the publish hierarchy integration does. A dotted name typed
+    on the timeline, like 'sh010.v2', keeps its dotted part.
+
+    Args:
+        clip_name (str): Timeline item name.
+        media_name (str): File name of the timeline item's media, empty
+            when it has none.
 
     Example:
-        >>> get_folder_name_from_clip_name("plate.[1001-1100].exr")
+        >>> get_folder_name_from_clip_name(
+        ...     "plate.[1001-1100].exr", "plate.[1001-1100].exr")
         'plate'
-        >>> get_folder_name_from_clip_name("my plate (v2).mov")
-        'my_plate_v2'
+        >>> get_folder_name_from_clip_name("sh010.v2", "plate.mov")
+        'sh010_v2'
 
     """
     name = re.sub(r"[._]?\[\d+-\d+\]", "", clip_name)
-    return slugify_string(os.path.splitext(name)[0])
+    base, ext = os.path.splitext(name)
+    if ext and ext.lower() == os.path.splitext(media_name)[1].lower():
+        name = base
+    return slugify_string(name)

@@ -443,8 +443,12 @@ class PublishableClip:
         if self.rename:
             self.tag_data["asset"] = new_name
         else:
+            media_pool_item = self.timeline_item.GetMediaPoolItem()
+            media_name = ""
+            if media_pool_item:
+                media_name = media_pool_item.GetClipProperty("File Name")
             self.tag_data["asset"] = lib.get_folder_name_from_clip_name(
-                self.ti_name
+                self.ti_name, media_name
             )
 
         # AYON unique identifier

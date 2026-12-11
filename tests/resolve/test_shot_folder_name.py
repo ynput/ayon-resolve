@@ -196,27 +196,17 @@ def test_rename_off_renamed_timeline_item(timeline, run_create):
     assert list(shots) == ["/shots/sq01/sh_010"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#151: os.path.splitext strips any dotted suffix, not only a"
-    " media extension, so 'sh010.v1' and 'sh010.v2' share 'sh010'",
-)
 def test_rename_off_dotted_names_stay_apart(timeline, run_create):
+    """Only the media's own extension is stripped from a clip name."""
     timeline.add_clips(
         ["a.mov", "b.mov"], rename={0: "sh010.v1", 1: "sh010.v2"}
     )
 
     shots = run_create(clipRename=False)
 
-    assert len(shots) == 2, shots
+    assert sorted(shots) == ["/shots/sq01/sh010_v1", "/shots/sq01/sh010_v2"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="#151: 'shot.010' loses '.010' as if it were an extension",
-)
 def test_rename_off_dotted_number_kept(timeline, run_create):
     timeline.add_clips(["a.mov"], rename={0: "shot.010"})
 
@@ -328,18 +318,25 @@ def test_rename_on_uses_clip_name_template(timeline, run_create):
 
 
 @pytest.mark.parametrize(
-    "clip_name, folder_name",
+    "clip_name, media_name, folder_name",
     [
-        ("plate.[1001-1100].exr", "plate"),
-        ("plate_[1001-1100].exr", "plate"),
-        ("plate[1001-1100].exr", "plate"),
-        ("my plate (v2).mov", "my_plate_v2"),
-        ("A001_C002_v001.mov", "A001_C002_v001"),
-        ("A001_C002_v001", "A001_C002_v001"),
-        ("plate.1001.exr", "plate_1001"),
+        ("plate.[1001-1100].exr", "plate.[1001-1100].exr", "plate"),
+        ("plate_[1001-1100].exr", "plate_[1001-1100].exr", "plate"),
+        ("plate[1001-1100].exr", "plate[1001-1100].exr", "plate"),
+        ("my plate (v2).mov", "my plate (v2).mov", "my_plate_v2"),
+        ("A001_C002_v001.mov", "A001_C002_v001.mov", "A001_C002_v001"),
+        ("A001_C002_v001.MOV", "A001_C002_v001.mov", "A001_C002_v001"),
+        ("A001_C002_v001", "A001_C002_v001.mov", "A001_C002_v001"),
+        ("plate.1001.exr", "plate.1001.exr", "plate_1001"),
+        ("sh010.v1", "a.mov", "sh010_v1"),
+        ("shot.010", "a.mov", "shot_010"),
+        ("sq01.sh010", "", "sq01_sh010"),
     ],
 )
-def test_folder_name_from_clip_name(clip_name, folder_name):
+def test_folder_name_from_clip_name(clip_name, media_name, folder_name):
     from ayon_resolve.api import lib
 
-    assert lib.get_folder_name_from_clip_name(clip_name) == folder_name
+    assert (
+        lib.get_folder_name_from_clip_name(clip_name, media_name)
+        == folder_name
+    )

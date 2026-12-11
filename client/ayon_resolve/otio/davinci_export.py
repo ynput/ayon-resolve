@@ -40,8 +40,8 @@ def create_otio_reference(media_pool_item):
     path = _mp_clip_property("File Path")
     reformat_path = path
     padding = None
-    # Resolve shows a sequence as `name.[1001-1100].ext`, but a movie can
-    # have such a name too.
+    # If `name.[1001-1100].ext` is single file on disk is a video file,
+    # otherwise attempt to resolve as a sequence.
     if not os.path.isfile(path):
         reformat_path = utils.get_reformated_path(path, padded=True)
         padding = utils.get_padding_from_path(path)

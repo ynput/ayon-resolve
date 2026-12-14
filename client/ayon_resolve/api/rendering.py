@@ -68,26 +68,118 @@ def _collect_rendered_files(
     )
 
 
+def apply_render_settings(bmr_project, render_settings: dict | None) -> None:
+    """Apply extra render settings from AYON settings, key by key.
+
+    Applied one by one so an unknown key (e.g. ``DataBurnIn`` before
+    Resolve 21) or an invalid value only skips that key with a warning
+    instead of failing all of them silently.
+
+    Must be called after the render preset was loaded, loading a preset
+    resets the render settings.
+
+    Args:
+        bmr_project: Resolve project.
+        render_settings (dict | None): Render setting name -> value as
+            accepted by ``Project.SetRenderSettings``.
+    """
+    for key, value in (render_settings or {}).items():
+        if bmr_project.SetRenderSettings({key: value}):
+            log.info(f"Render setting override: {key} = {value!r}")
+        else:
+            log.warning(
+                f"Render setting override '{key}' = {value!r} was refused"
+                " by Resolve (unknown key or invalid value), skipped."
+            )
+
+
+def _settings_owner(timeline, project, key: str):
+    """Return the object a setting applies to and a label for logging.
+
+    A timeline with 'useCustomSettings' owns the settings it knows (e.g.
+    its own ACES ODT), everything else lives on the project.
+    """
+    if timeline is not None and timeline.GetSetting("useCustomSettings") == "1":
+        timeline_settings = timeline.GetSetting() or {}
+        if key in timeline_settings:
+            return timeline, f"timeline '{timeline.GetName()}'"
+    return project, "project"
+
+
+@contextlib.contextmanager
+def maintain_settings(timeline, overrides: dict | None):
+    """Temporarily override project/timeline settings, e.g. the ACES ODT.
+
+    Each key is set where it is effective: on the timeline when it uses
+    custom settings and has the key, otherwise on the project. Previous
+    values are restored on the same object on exit, also when rendering
+    fails, so the grading setup is never left changed.
+
+    Args:
+        timeline: Timeline being rendered, None for project only.
+        overrides (dict | None): Setting name -> value. Values are sent
+            as strings, Resolve settings are string based.
+    """
+    project = get_current_resolve_project()
+    restore = []
+    try:
+        for key, value in (overrides or {}).items():
+            owner, label = _settings_owner(timeline, project, key)
+            previous = owner.GetSetting(key)
+            if str(previous) == str(value):
+                log.info(f"{label} setting '{key}' already {value!r}.")
+                continue
+            if owner.SetSetting(key, str(value)):
+                restore.append((owner, label, key, previous))
+                log.info(
+                    f"{label} setting override: {key} = {value!r}"
+                    f" (was {previous!r})"
+                )
+            else:
+                log.warning(
+                    f"{label} setting override '{key}' = {value!r} was"
+                    " refused by Resolve (unknown key or invalid value),"
+                    " skipped."
+                )
+        yield
+    finally:
+        for owner, label, key, previous in reversed(restore):
+            if owner.SetSetting(key, str(previous)):
+                log.info(f"Restored {label} setting {key} = {previous!r}")
+            else:
+                log.error(
+                    f"Failed to restore {label} setting {key} to"
+                    f" {previous!r}, please reset it manually."
+                )
+
+
 def add_timeline_to_render(
     bmr_project,
-    target_render_directory
+    target_render_directory,
+    render_settings: dict | None = None,
 ):
-    render_settings = {
+    base_settings = {
         "SelectAllFrames": 1,
         "TargetDir": target_render_directory.as_posix(),
     }
-    log.info(f"Render settings: {pformat(render_settings)}")
+    log.info(f"Render settings: {pformat(base_settings)}")
 
-    bmr_project.SetRenderSettings(render_settings)
+    bmr_project.SetRenderSettings(base_settings)
+    apply_render_settings(bmr_project, render_settings)
     return bmr_project.AddRenderJob()
 
 
-def _render_timelines(timelines, target_render_directory):
+def _render_timelines(
+    timelines,
+    target_render_directory,
+    render_settings: dict | None = None,
+):
     """Render timelines to target directory
 
     Args:
         timelines (list[resolve.Timeline]): List of Timeline objects
         target_render_directory (Path): Path to target render directory
+        render_settings (dict | None): Extra render settings.
 
     Returns:
         bool: True if all renders are successful, False otherwise
@@ -99,6 +191,7 @@ def _render_timelines(timelines, target_render_directory):
             job_id = add_timeline_to_render(
                 bmr_project,
                 target_render_directory,
+                render_settings,
             )
         if job_id:
             # adding job id into list of processing
@@ -137,7 +230,11 @@ def render_all_timelines(target_render_directory):
         return _render_timelines(all_timelines, target_render_directory)
 
 
-def render_single_timeline(timeline, target_render_directory):
+def render_single_timeline(
+    timeline,
+    target_render_directory,
+    render_settings: dict | None = None,
+):
     """Render single timeline
 
     Process is taking a defined timeline and render it to temporary
@@ -147,11 +244,13 @@ def render_single_timeline(timeline, target_render_directory):
     Args:
         timeline (resolve.Timeline): Timeline object
         target_render_directory (Path): Path to target render directory
+        render_settings (dict | None): Extra render settings.
 
     Returns:
         bool: True if rendering is successful, False otherwise
     """
-    return _render_timelines([timeline], target_render_directory)
+    return _render_timelines(
+        [timeline], target_render_directory, render_settings)
 
 
 def is_rendering_in_progress():
@@ -258,7 +357,8 @@ def _solo_video_track(timeline_item):
 
 def render_clip_to_intermediate_file(
     timeline_item: resolve.TimelineItem,
-    target_render_directory: Path
+    target_render_directory: Path,
+    render_settings: dict | None = None,
 ) -> Path | list[Path]:
     """Render a single TimelineItem's range on the currently active timeline.
 
@@ -270,6 +370,8 @@ def render_clip_to_intermediate_file(
     Args:
         timeline_item: A Resolve ``TimelineItem`` object from the active timeline.
         target_render_directory (Path): Directory where rendered files are written.
+        render_settings (dict | None): Extra render settings applied after
+            the clip range settings, e.g. ``{"DataBurnIn": "None"}``.
 
     Returns:
         Path: Single file path for container formats (QuickTime, MXF, …).
@@ -282,7 +384,7 @@ def render_clip_to_intermediate_file(
     bmr_project = get_current_resolve_project()
     media_pool_item = timeline_item.GetMediaPoolItem()
 
-    render_settings = {
+    clip_settings = {
         "SelectAllFrames": False,
         "MarkIn":    timeline_item.GetStart(),
         "MarkOut":   timeline_item.GetEnd() - 1,
@@ -290,10 +392,11 @@ def render_clip_to_intermediate_file(
         "CustomName": timeline_item.GetName(),
         "FrameRate": float(media_pool_item.GetClipProperty("FPS")),
     }
-    log.info(f"Clip render settings: {pformat(render_settings)}")
+    log.info(f"Clip render settings: {pformat(clip_settings)}")
 
-    if not bmr_project.SetRenderSettings(render_settings):
+    if not bmr_project.SetRenderSettings(clip_settings):
         raise RuntimeError("SetRenderSettings failed for clip render.")
+    apply_render_settings(bmr_project, render_settings)
 
     with _solo_video_track(timeline_item):
         job_id = bmr_project.AddRenderJob()
@@ -398,6 +501,7 @@ def render_timeline_intermediate_file(
     preset_path: Path,
     file_format: str,
     codec: str,
+    render_settings: dict | None = None,
 ) -> Path | list[Path]:
     """Render *timeline* to an intermediate file in *target_render_directory*.
 
@@ -407,6 +511,8 @@ def render_timeline_intermediate_file(
         preset_path (Path): Path to the render preset XML file.
         file_format (str): Resolve format name (e.g. ``"QuickTime"``).
         codec (str): Resolve codec name (e.g. ``"H.264"``).
+        render_settings (dict | None): Extra render settings applied after
+            the preset was loaded.
 
     Returns:
         Path: Path to the rendered file.
@@ -426,7 +532,9 @@ def render_timeline_intermediate_file(
         if not format_extension:
             raise RuntimeError("Unable to set render format and codec.")
 
-        if not render_single_timeline(timeline, target_render_directory):
+        if not render_single_timeline(
+            timeline, target_render_directory, render_settings
+        ):
             raise RuntimeError("Unable to render timeline.")
 
     rendered_files = _collect_rendered_files(

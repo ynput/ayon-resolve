@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 from pathlib import Path
@@ -15,10 +16,12 @@ from ayon_core.pipeline import (
 )
 from ayon_core.pipeline.context_tools import get_current_task_entity
 from ayon_resolve.api.lib import (
+    get_current_resolve_project,
     maintain_current_timeline,
     maintain_page_by_name,
 )
 from ayon_resolve.api.rendering import (
+    maintain_settings,
     modify_preset_file,
     render_clip_to_intermediate_file,
     render_timeline_intermediate_file,
@@ -211,9 +214,39 @@ class ExtractProductResources(
             "export_otio": preset["output_defs"].get("export_otio"),
             "otio_rootless": preset["output_defs"].get("otio_rootless"),
             "colorspace": preset["shared"].get("colorspace"),
+            "render_settings": self._parse_json_overrides(
+                preset["output_defs"].get("render_settings"),
+                "render_settings",
+            ),
+            "settings_overrides": self._parse_json_overrides(
+                preset["output_defs"].get("settings_overrides"),
+                "settings_overrides",
+            ),
         }
         self.log.debug(f"{normalized = }")
         return normalized
+
+    def _parse_json_overrides(self, value, label: str) -> dict[str, Any]:
+        """Parse a JSON object string from settings, empty -> {}.
+
+        The server validates the JSON on save, this only guards against
+        values stored before the validation existed.
+        """
+        if not value or not str(value).strip():
+            return {}
+        try:
+            data = json.loads(value)
+        except ValueError as exc:
+            raise PublishError(
+                f"Invalid JSON in Extract Product Resources '{label}':"
+                f" {exc}. Please fix it in the Resolve addon settings."
+            )
+        if not isinstance(data, dict):
+            raise PublishError(
+                f"Extract Product Resources '{label}' must be a JSON object"
+                f" like {{\"key\": \"value\"}}, got: {value}"
+            )
+        return data
 
     def resolve_preset_path(self, preset_path):
         """Resolve the path to a render preset file.
@@ -305,13 +338,17 @@ class ExtractProductResources(
             if instance.data.get("creator_settings", {}).get("clear_marks", False):
                 timeline.ClearMarkInOut()
             self.log.info(f"Rendering timeline: {timeline.GetName()}")
-            rendered = render_timeline_intermediate_file(
-                timeline,
-                Path(staging_dir),
-                preset_path,
-                settings["file_format"],
-                settings["codec"],
-            )
+            with maintain_settings(
+                timeline, settings.get("settings_overrides")
+            ):
+                rendered = render_timeline_intermediate_file(
+                    timeline,
+                    Path(staging_dir),
+                    preset_path,
+                    settings["file_format"],
+                    settings["codec"],
+                    settings.get("render_settings"),
+                )
 
         self.log.debug("Rendered output: %s", rendered)
 
@@ -422,9 +459,16 @@ class ExtractProductResources(
                     f"Unable to set render format '{settings['file_format']}' "
                     f"/ codec '{settings['codec']}'."
                 )
-            rendered = render_clip_to_intermediate_file(
-                timeline_item, staging_dir
-            )
+            # the clip renders from the current timeline
+            timeline = get_current_resolve_project().GetCurrentTimeline()
+            with maintain_settings(
+                timeline, settings.get("settings_overrides")
+            ):
+                rendered = render_clip_to_intermediate_file(
+                    timeline_item,
+                    staging_dir,
+                    settings.get("render_settings"),
+                )
 
         representation = {
             "name":       settings["name"],

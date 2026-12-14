@@ -90,6 +90,15 @@ ayon-hiero's `tests/hiero`. The hierarchy check mirrors what core's
 `ExtractHierarchyToAYON` does (it slugifies every folder name); it does
 not run that plugin.
 
+`test_python3_home.py` checks the `RESOLVE_PYTHON3_HOME` folder check of
+`hooks/pre_resolve_setup.py` on fake install folders of both layouts,
+without Resolve. Its last test gives the hook the `bin` (Windows: `Lib`)
+folder of a real Python install, starts its own Resolve headless with the
+environment the hook makes and asks Resolve's own Python for its
+`sys.prefix`, which must be that install, not Resolve's bundled Python.
+The install is the Python that runs pytest, or `RESOLVE_TESTS_PYTHON3_HOME`;
+the test is skipped when a Resolve already runs.
+
 Tests marked `xfail(strict=True, raises=...)` describe known problems:
 they fail once the problem is fixed, so the mark can be dropped. `raises`
 keeps a broken setup from counting as the expected failure.

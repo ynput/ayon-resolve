@@ -1,5 +1,5 @@
 """
-Basic avalon integration
+Basic AYON integration
 """
 import os
 import json
@@ -16,7 +16,7 @@ from ayon_core.pipeline import (
     register_loader_plugin_path,
     register_creator_plugin_path,
     register_inventory_action_path,
-    AVALON_CONTAINER_ID,
+    AYON_CONTAINER_ID,
 )
 from ayon_core.pipeline.context_tools import (
     get_current_task_entity,
@@ -53,15 +53,13 @@ LOAD_PATH = os.path.join(PLUGINS_DIR, "load")
 CREATE_PATH = os.path.join(PLUGINS_DIR, "create")
 INVENTORY_PATH = os.path.join(PLUGINS_DIR, "inventory")
 
-AVALON_CONTAINERS = ":AVALON_CONTAINERS"
-
 
 class ResolveHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     name = "resolve"
     _app = None
 
     def install(self):
-        """Install resolve-specific functionality of avalon-core.
+        """Install resolve-specific functionality of AYON.
 
         This is where you install menus and register families, data
         and loaders into resolve.
@@ -213,8 +211,8 @@ def containerise(timeline_item,
     """
 
     data_imprint = OrderedDict({
-        "schema": "openpype:container-2.0",
-        "id": AVALON_CONTAINER_ID,
+        "schema": "ayon:container-3.0",
+        "id": AYON_CONTAINER_ID,
         "name": str(name),
         "namespace": str(namespace),
         "loader": str(loader),
@@ -236,8 +234,7 @@ def ls():
     need to implement a for-loop that then *yields* one Container at
     a time.
 
-    See the `container.json` schema for details on how it should look,
-    and the Maya equivalent, which is in `avalon.maya.pipeline`
+    See the `container.json` schema for details on how it should look.
     """
 
     # Media Pool instances from Load Media loader
@@ -290,7 +287,7 @@ def parse_container(timeline_item, validate=True):
 
     Args:
         timeline_item (resolve.TimelineItem): A containerized track item.
-        validate (bool)[optional]: validating with avalon scheme
+        validate (bool)[optional]: validating with container schema
 
     Returns:
         dict: The container schema data for input containerized track item.

@@ -22,7 +22,7 @@ from ayon_core.lib.transcoding import (
 )
 from ayon_core.lib import BoolDef
 from ayon_resolve.api import lib, constants
-from ayon_resolve.api.pipeline import AVALON_CONTAINER_ID
+from ayon_resolve.api.pipeline import AYON_CONTAINER_ID
 
 
 RESOLVE_AUDIO_EXTENSIONS = {
@@ -293,8 +293,8 @@ class LoadMedia(LoaderPlugin):
 
         # Add containerise data only needed on first load
         data.update({
-            "schema": "openpype:container-2.0",
-            "id": AVALON_CONTAINER_ID,
+            "schema": "ayon:container-3.0",
+            "id": AYON_CONTAINER_ID,
             "loader": str(self.__class__.__name__),
         })
 

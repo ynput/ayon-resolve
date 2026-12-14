@@ -2,7 +2,7 @@ import json
 from copy import deepcopy
 
 from ayon_core.pipeline.create import CreatorError, CreatedInstance
-from ayon_core.lib import BoolDef
+from ayon_core.lib import BoolDef, MaterialSymbolsIcon
 
 from ayon_resolve.api import lib, constants
 from ayon_resolve.api.plugin import ResolveCreator, get_editorial_publish_data
@@ -15,7 +15,7 @@ class CreateEditorialPackage(ResolveCreator):
     label = "Editorial Package"
     product_base_type = "editorial_pkg"
     product_type = product_base_type
-    icon = "camera"
+    icon = MaterialSymbolsIcon("movie_edit")
     defaults = ["Main"]
 
     presets = {}

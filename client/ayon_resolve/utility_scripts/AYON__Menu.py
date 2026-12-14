@@ -20,7 +20,7 @@ def main(env):
     # the only way to gather the Resolve/Fusion applications.
     ResolveHost.set_resolve_modules_from_app(app)  # noqa: F821
 
-    # activate resolve from openpype
+    # activate resolve from AYON
     host = ResolveHost()
     install_host(host)
 

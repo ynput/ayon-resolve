@@ -14,7 +14,6 @@ from ayon_core.pipeline import (
     PublishError,
 )
 from ayon_core.pipeline.context_tools import get_current_task_entity
-from ayon_resolve.api import rendering
 from ayon_resolve.api.lib import (
     maintain_current_timeline,
     maintain_page_by_name,
@@ -73,9 +72,6 @@ class ExtractProductResources(
         for settings in all_output_settings:
             preset_path = Path(self.resolve_preset_path(settings["preset_path"]))
             product_base_type = instance.data["productBaseType"]
-
-            # set rendering logger to inherit from publisher's logger
-            rendering.log = self.log
 
             if product_base_type == "editorial_pkg":
                 self._process_editorial_pkg(instance, settings, preset_path)

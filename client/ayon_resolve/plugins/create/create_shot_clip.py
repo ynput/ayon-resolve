@@ -20,7 +20,8 @@ from ayon_core.lib import (
     TextDef,
     UILabelDef,
     NumberDef,
-    AbstractAttrDef
+    AbstractAttrDef,
+    MaterialSymbolsIcon,
 )
 
 # Used as a key by the creators in order to
@@ -184,6 +185,7 @@ class ResolveShotInstanceCreator(_ResolveInstanceClipCreator):
     identifier = "io.ayon.creators.resolve.shot"
     product_base_type = "shot"
     product_type = product_base_type
+    icon = MaterialSymbolsIcon("movie")
     label = "Editorial Shot"
 
     def get_instance_attr_defs(self):
@@ -283,6 +285,7 @@ class EditorialPlateInstanceCreator(_ResolveInstanceClipCreatorBase):
     identifier = "io.ayon.creators.resolve.plate"
     product_base_type = "plate"
     product_type = product_base_type
+    icon = MaterialSymbolsIcon("camera_roll")
     label = "Editorial Plate"
 
 
@@ -291,6 +294,7 @@ class EditorialAudioInstanceCreator(_ResolveInstanceClipCreatorBase):
     identifier = "io.ayon.creators.resolve.audio"
     product_base_type = "audio"
     product_type = product_base_type
+    icon = MaterialSymbolsIcon("music_note")
     label = "Editorial Audio"
 
 
@@ -301,7 +305,7 @@ class CreateShotClip(ResolveCreator):
     label = "Create Publishable Clip"
     product_base_type = "editorial"
     product_type = product_base_type
-    icon = "film"
+    icon = MaterialSymbolsIcon("movie_edit")
     defaults = ["Main"]
 
     detailed_description = """

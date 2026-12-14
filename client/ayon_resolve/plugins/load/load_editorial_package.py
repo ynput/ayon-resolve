@@ -3,7 +3,7 @@ from pathlib import Path
 import random
 
 from ayon_core.pipeline import (
-    AVALON_CONTAINER_ID,
+    AYON_CONTAINER_ID,
     load,
     get_representation_path,
 )
@@ -132,7 +132,7 @@ class LoadEditorialPackage(load.LoaderPlugin):
         data["load"].update(
             {
                 "schema": "ayon:container-3.0",
-                "id": AVALON_CONTAINER_ID,
+                "id": AYON_CONTAINER_ID,
                 "loader": str(self.__class__.__name__),
                 "author": version_entity["data"]["author"],
                 "representation": context["representation"]["id"],

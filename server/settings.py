@@ -1,3 +1,5 @@
+import json
+
 from pydantic import validator
 from ayon_server.settings import (
     BaseSettingsModel,
@@ -232,6 +234,56 @@ class CustomPresetModel(BaseSettingsModel):
         title="Codec",
     )
 
+RENDER_SETTINGS_DESCRIPTION = (
+    "JSON object applied with 'SetRenderSettings' after the render preset"
+    " was loaded, only for this render. Keys like in the Resolve API"
+    " section 'Looking up render settings', e.g."
+    ' {"DataBurnIn": "None", "ExportAlpha": true}. A key Resolve refuses'
+    " (unknown or not available in this Resolve version) is skipped with"
+    " a warning."
+)
+SETTINGS_OVERRIDES_DESCRIPTION = (
+    "JSON object of project/timeline settings set only while rendering"
+    " and restored afterwards, e.g. {\"colorAcesODT\": \"ACEScg - CSC\"}."
+    " A key is set on the rendered timeline when it uses custom settings"
+    " and has that key, otherwise on the project. List the available keys"
+    " in the Resolve console with 'project.GetSetting()' or"
+    " 'timeline.GetSetting()'."
+)
+
+
+def _validate_json_object(value: str) -> str:
+    """Allow empty or a JSON object, fail on save otherwise."""
+    if not value or not value.strip():
+        return ""
+    try:
+        data = json.loads(value)
+    except ValueError as exc:
+        raise ValueError(f"Invalid JSON: {exc}")
+    if not isinstance(data, dict):
+        raise ValueError('Must be a JSON object like {"key": "value"}.')
+    return value
+
+
+def _render_settings_field():
+    return SettingsField(
+        "",
+        title="Render Settings (JSON)",
+        description=RENDER_SETTINGS_DESCRIPTION,
+        widget="textarea",
+        section="Render Overrides",
+    )
+
+
+def _settings_overrides_field():
+    return SettingsField(
+        "",
+        title="Project/Timeline Settings during Render (JSON)",
+        description=SETTINGS_OVERRIDES_DESCRIPTION,
+        widget="textarea",
+    )
+
+
 class TimelineIntermediateFormatModel(BaseSettingsModel):
     _layout = "expanded"
     export_otio: bool = SettingsField(
@@ -262,6 +314,12 @@ class TimelineIntermediateFormatModel(BaseSettingsModel):
         default_factory=CustomPresetModel,
         title="Custom Preset",
     )
+    render_settings: str = _render_settings_field()
+    settings_overrides: str = _settings_overrides_field()
+
+    @validator("render_settings", "settings_overrides")
+    def validate_json_object(cls, value):
+        return _validate_json_object(value)
 
 class PlateFormatModel(BaseSettingsModel):
     _layout = "expanded"
@@ -284,6 +342,12 @@ class PlateFormatModel(BaseSettingsModel):
         False,
         title="With Handles",
     )
+    render_settings: str = _render_settings_field()
+    settings_overrides: str = _settings_overrides_field()
+
+    @validator("render_settings", "settings_overrides")
+    def validate_json_object(cls, value):
+        return _validate_json_object(value)
 
 
 class ProductTypeSharedModel(BaseSettingsModel):

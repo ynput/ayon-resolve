@@ -43,18 +43,26 @@ class PreLaunchResolveSetup(PreLaunchHook):
     launch_types = {LaunchTypes.local}
 
     @staticmethod
-    def _is_python3_install(folder):
-        """Folder holds `bin/python3` and its standard library (macOS, Linux).
+    def _is_python3_install(folder, current_platform):
+        """Folder holds a Python 3 interpreter and its standard library.
 
-        The standard library check rules out shared prefixes like
-        `/opt/homebrew`, which have `bin/python3` but no `lib/python3.x`.
-        `lib*` covers `lib64` (Fedora), `python3*` a zipped library.
+        Uses the same standard library landmarks as CPython: `os.py` or a
+        zipped library.
+        - Windows: `python.exe` with `Lib/os.py` or `python3*.zip` (the
+          embeddable package).
+        - macOS, Linux: `bin/python3` with `lib*/python3*/os.py` or
+          `lib*/python3*.zip`. `lib*` covers `lib64` (Fedora). The library
+          check rules out shared prefixes like `/opt/homebrew`, which have
+          `bin/python3` but no `lib/python3.x`, and venvs.
         """
-        if not (folder / "bin" / "python3").exists():
-            return False
-        return any(
-            (path / "os.py").is_file() or path.suffix == ".zip"
-            for path in folder.glob("lib*/python3*")
+        if current_platform == "windows":
+            return (folder / "python.exe").is_file() and (
+                (folder / "Lib" / "os.py").is_file()
+                or any(folder.glob("python3*.zip"))
+            )
+        return (folder / "bin" / "python3").is_file() and (
+            any(folder.glob("lib*/python3*/os.py"))
+            or any(folder.glob("lib*/python3*.zip"))
         )
 
     def _get_python3_home(self, current_platform):
@@ -62,8 +70,9 @@ class PreLaunchResolveSetup(PreLaunchHook):
 
         On macOS and Linux Resolve runs `<PYTHON3HOME>/bin/python3`. When it
         is missing, Resolve 21+ silently falls back to its bundled Python,
-        which ignores PYTHONPATH, so AYON never loads. A `bin` folder is
-        the usual mistake, so step up from it.
+        which ignores PYTHONPATH, so AYON never loads. A folder inside the
+        install, like `bin` or `Scripts`, is the usual mistake, so the
+        parent folder is tried too.
 
         Raises:
             ApplicationLaunchFailed: The folder is not set, does not exist
@@ -88,29 +97,27 @@ class PreLaunchResolveSetup(PreLaunchHook):
                 f"{expected}"
             )
 
-        if current_platform == "windows":
+        if self._is_python3_install(python3_home, current_platform):
             return python3_home
 
-        if self._is_python3_install(python3_home):
-            return python3_home
-
-        # The value is the `bin` folder of a Python install: the folder is
-        # named `bin` and its parent passes the install check (which needs
-        # `<parent>/bin/python3`, so this very folder holds `python3`)
+        # Attempt to find the Python install in the parent folder
         parent = python3_home.parent
-        if python3_home.name == "bin" and self._is_python3_install(parent):
+        if self._is_python3_install(parent, current_platform):
             self.log.warning(
-                f"`RESOLVE_PYTHON3_HOME` points at a `bin` folder "
-                f"(`{python3_home}`), using its parent folder instead. "
-                "Please set it to the Python install folder."
+                f"`RESOLVE_PYTHON3_HOME` (`{python3_home}`) is not a Python "
+                f"install folder, using its parent folder `{parent}` "
+                "instead. Please set it to the Python install folder."
             )
             return parent
 
+        if current_platform == "windows":
+            landmarks = "`python.exe` and `Lib/os.py` or `python3*.zip`"
+        else:
+            landmarks = "`bin/python3` and its standard library in `lib`"
         raise ApplicationLaunchFailed(
-            f"No Python 3 install found in `{python3_home}` "
-            "(`bin/python3` and its standard library in `lib`). "
-            "Resolve would fall back to its own Python, which cannot "
-            f"load AYON.\n\n{expected}"
+            f"No Python 3 install found in `{python3_home}` or its parent "
+            f"folder ({landmarks}). Resolve would fall back to its own "
+            f"Python, which cannot load AYON.\n\n{expected}"
         )
 
     def _resolve_python_has_pyside6(self, python3_home_str):

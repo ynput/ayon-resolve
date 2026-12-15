@@ -53,7 +53,7 @@ from .menu import launch_ayon_menu
 
 from .plugin import (
     ClipLoader,
-    TimelineItemLoader,
+    ResolveLoadPlugin,
     ResolveCreator,
     PublishableClip,
 )
@@ -131,7 +131,7 @@ __all__ = [
 
     # plugin
     "ClipLoader",
-    "TimelineItemLoader",
+    "ResolveLoadPlugin",
     "ResolveCreator",
     "PublishableClip",
 

@@ -13,11 +13,11 @@ from qtpy import QtWidgets
 from ayon_core.lib import Logger
 from ayon_core.pipeline import (
     schema,
-    register_loader_plugin_path,
     register_creator_plugin_path,
     register_inventory_action_path,
     AYON_CONTAINER_ID,
 )
+from ayon_core.pipeline.load import register_load_plugin_path
 from ayon_core.pipeline.context_tools import (
     get_current_task_entity,
     get_current_project_name
@@ -76,7 +76,7 @@ class ResolveHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
         pyblish.register_plugin_path(PUBLISH_PATH)
         print("Registering DaVinci Resolve plug-ins..")
 
-        register_loader_plugin_path(LOAD_PATH)
+        register_load_plugin_path(LOAD_PATH)
         register_creator_plugin_path(CREATE_PATH)
         register_inventory_action_path(INVENTORY_PATH)
 
@@ -228,48 +228,20 @@ def containerise(timeline_item,
 
 
 def ls():
-    """List available containers.
+    """List containers of the media pool and the current timeline.
 
-    This function is used by the Container Manager in Nuke. You'll
-    need to implement a for-loop that then *yields* one Container at
-    a time.
+    Containers are plain data, 'objectName' is the unique id of the
+    media pool item or timeline item.
 
-    See the `container.json` schema for details on how it should look.
+    Yields:
+        dict: Container data.
     """
 
     # Media Pool instances from Load Media loader
     for clip in lib.iter_all_media_pool_clips():
-        data = clip.GetMetadata(constants.AYON_TAG_NAME)
-        if not data:
-            continue
-
-        try:
-            data = json.loads(data)
-        except json.JSONDecodeError:
-            log.warning(
-                f"Failed to parse json data from media pool item: "
-                f"{clip.GetName()}"
-            )
-            continue
-
-        # treat data as container
-        # There might be cases where clip's metadata are having additional
-        # because it needs to store 'load' and 'publish' data. In that case
-        # we need to get only 'load' data
-        if data.get("load"):
-            data = data["load"]
-
-        # If not all required data, skip it
-        required = ['schema', 'id', 'loader', 'representation']
-        if not all(key in data for key in required):
-            continue
-
-        container = {key: data[key] for key in required}
-        container["objectName"] = clip.GetName()  # Get path in folders
-        container["namespace"] = clip.GetName()
-        container["name"] = clip.GetUniqueId()
-        container["_item"] = clip
-        yield container
+        container = parse_media_pool_container(clip)
+        if container:
+            yield container
 
     # Timeline instances from Load Clip loader
     # get all track items from current timeline
@@ -282,6 +254,50 @@ def ls():
             yield container
 
 
+def parse_media_pool_container(media_pool_item):
+    """Return container data from media pool item's metadata.
+
+    Args:
+        media_pool_item (resolve.MediaPoolItem): A containerized media pool
+            item.
+
+    Returns:
+        Optional[dict]: The container data, None when the item is not
+            a container.
+    """
+    data = media_pool_item.GetMetadata(constants.AYON_TAG_NAME)
+    if not data:
+        return None
+
+    try:
+        data = json.loads(data)
+    except json.JSONDecodeError:
+        log.warning(
+            f"Failed to parse json data from media pool item: "
+            f"{media_pool_item.GetName()}"
+        )
+        return None
+
+    # treat data as container
+    # There might be cases where clip's metadata are having additional
+    # because it needs to store 'load' and 'publish' data. In that case
+    # we need to get only 'load' data
+    if data.get("load"):
+        data = data["load"]
+
+    # If not all required data, skip it
+    required = ['schema', 'id', 'loader', 'representation']
+    if not all(key in data for key in required):
+        return None
+
+    unique_id = media_pool_item.GetUniqueId()
+    container = {key: data[key] for key in required}
+    container["objectName"] = unique_id
+    container["namespace"] = media_pool_item.GetName()
+    container["name"] = unique_id
+    return container
+
+
 def parse_container(timeline_item, validate=True):
     """Return container data from timeline_item's marker data.
 
@@ -290,7 +306,8 @@ def parse_container(timeline_item, validate=True):
         validate (bool)[optional]: validating with container schema
 
     Returns:
-        dict: The container schema data for input containerized track item.
+        dict: The container schema data for input containerized track item,
+            'objectName' is the unique id of the timeline item.
 
     """
     # convert tag metadata to normal keys names
@@ -310,12 +327,7 @@ def parse_container(timeline_item, validate=True):
         return
 
     container = {key: data[key] for key in required}
-
-    container["objectName"] = timeline_item.GetName()
-
-    # Store reference to the node object
-    container["_timeline_item"] = timeline_item
-
+    container["objectName"] = timeline_item.GetUniqueId()
     return container
 
 

@@ -1,17 +1,25 @@
-import ayon_api
+from __future__ import annotations
 
-from ayon_resolve.api import lib, plugin
-from ayon_resolve.api.pipeline import (
-    containerise,
-    update_container,
-)
+import os
+import uuid
+from typing import Any, Optional
+
+from ayon_core.lib import BoolDef, EnumDef
 from ayon_core.lib.transcoding import (
     VIDEO_EXTENSIONS,
     IMAGE_EXTENSIONS
 )
+from ayon_core.pipeline.load import (
+    LoadItem,
+    LoadItemResult,
+    RepresentationContext,
+)
+
+from ayon_resolve.api import lib, plugin
+from ayon_resolve.api.pipeline import update_container
 
 
-class LoadClip(plugin.TimelineItemLoader):
+class LoadClip(plugin.ResolveLoadPlugin):
     """Load a product to timeline as clip
 
     Place clip to timeline on its asset origin timings collected
@@ -19,7 +27,6 @@ class LoadClip(plugin.TimelineItemLoader):
     """
 
     product_base_types = {"render2d", "source", "plate", "render", "review"}
-    product_types = product_base_types
 
     representations = {"*"}
     extensions = set(
@@ -28,84 +35,241 @@ class LoadClip(plugin.TimelineItemLoader):
 
     label = "Load as clip"
     order = -10
-    icon = "code-fork"
-    color = "orange"
-
-    # for loader multiselection
-    timeline = None
+    icon = {"type": "awesome-font", "name": "fa.code-fork", "color": "orange"}
 
     # presets
     clip_color_last = "Olive"
     clip_color = "Orange"
 
-    def load(self, context, name, namespace, options):
+    def get_options(self, contexts):
+        return [
+            BoolDef(
+                "handles",
+                label="Include handles",
+                default=False,
+                tooltip="Load with handles or without?"
+            ),
+            EnumDef(
+                "load_to",
+                label="Where to load clips",
+                items=[
+                    "Current timeline",
+                    "New timeline"
+                ],
+                default="Current timeline",
+                tooltip="Where do you want clips to be loaded?"
+            ),
+            EnumDef(
+                "load_how",
+                label="How to load clips",
+                items=[
+                    "Original timing",
+                    "Sequentially in order"
+                ],
+                default="Original timing",
+                tooltip="Would you like to place it at original timing?"
+            )
+        ]
 
-        # load clip to timeline and get main variables
-        files = plugin.get_representation_files(
-            context["project"]["name"],
-            context["representation"]
+    def find_items(self, unique_ids):
+        return lib.get_timeline_items_by_id(unique_ids)
+
+    def load_batch(self, items: list[LoadItem]) -> list[LoadItemResult]:
+        results: list[Optional[LoadItemResult]] = [None] * len(items)
+
+        # One new timeline for all clips loaded to a new timeline
+        new_timeline = None
+        loaders = {}
+        for index, item in enumerate(items):
+            options = item.options
+            try:
+                if (
+                    options.get("newTimeline")
+                    or options.get("load_to") == "New timeline"
+                ):
+                    if new_timeline is None:
+                        new_timeline = lib.get_new_timeline(
+                            "timeline_{}_{}_{}".format(
+                                item.context.product_name,
+                                item.context.representation_name,
+                                str(uuid.uuid4())[:8]
+                            )
+                        )
+                    timeline = new_timeline
+                else:
+                    timeline = (
+                        lib.get_current_timeline() or lib.get_new_timeline()
+                    )
+                loaders[index] = plugin.ClipLoader(
+                    item.context, options, timeline
+                )
+            except Exception as exc:
+                results[index] = LoadItemResult.from_exception(item, exc)
+
+        media_pool_items = self._get_media_pool_items(
+            items,
+            {index: items[index].context for index in loaders},
+            loaders,
+            results,
         )
+        latest_version_ids = self.get_latest_version_ids([
+            items[index].context for index in media_pool_items
+        ])
+        for index, media_pool_item in media_pool_items.items():
+            item = items[index]
+            context = item.context
+            try:
+                timeline_item = loaders[index].load(media_pool_item)
+                namespace = timeline_item.GetName()
 
-        timeline_item = plugin.ClipLoader(
-            self, context, **options).load(files)
-        namespace = namespace or timeline_item.GetName()
+                # update color of clip regarding the version order
+                self.set_item_color(
+                    timeline_item, context, latest_version_ids
+                )
 
-        # update color of clip regarding the version order
-        self.set_item_color(
-            context["project"]["name"],
-            timeline_item,
-            context["version"]
-        )
+                data_imprint = self.get_tag_data(
+                    context, context.product_name, namespace
+                )
+                container = self.containerise(
+                    timeline_item,
+                    context,
+                    context.product_name,
+                    namespace,
+                    data_imprint,
+                )
+                results[index] = LoadItemResult(item, [container])
+            except Exception as exc:
+                self.log.warning("Load failed", exc_info=True)
+                results[index] = LoadItemResult.from_exception(item, exc)
+        return results
 
-        data_imprint = self.get_tag_data(context, name, namespace)
-        return containerise(
-            timeline_item,
-            name, namespace, context,
-            self.__class__.__name__,
-            data_imprint)
+    def _get_media_pool_items(
+        self,
+        batch_items: list[Any],
+        contexts: dict[int, RepresentationContext],
+        loaders: dict[int, plugin.ClipLoader],
+        results: list[Optional[LoadItemResult]],
+    ) -> dict[int, Any]:
+        """Media pool item per index, imported in one call per bin.
 
-    def switch(self, container, context):
-        self.update(container, context)
-
-    def update(self, container, context):
-        """ Updating previously loaded clips
+        Failed items have their result set in 'results'.
         """
+        indexes = []
+        requests = []
+        for index, context in contexts.items():
+            try:
+                anatomy = self.get_anatomy(context.project_name)
+                files = plugin.get_representation_files(
+                    context.project_name,
+                    context.representation_entity,
+                    anatomy,
+                )
+                # make sure files list is not empty and first available file
+                # exists
+                filepath = next((f for f in files if os.path.isfile(f)), None)
+                if not filepath:
+                    raise FileNotFoundError(
+                        "No file found in input files list"
+                    )
+                file_info = plugin.get_media_file_info(
+                    context, anatomy, skip_slate_frames=False
+                )
+            except Exception as exc:
+                results[index] = LoadItemResult.from_exception(
+                    batch_items[index], exc
+                )
+                continue
+            indexes.append(index)
+            requests.append((
+                loaders[index].data["binPath"],
+                os.path.basename(filepath),
+                file_info,
+            ))
 
-        repre_entity = context["representation"]
-        name = container['name']
-        namespace = container['namespace']
-        timeline_item = container["_timeline_item"]
-
-        media_pool_item = timeline_item.GetMediaPoolItem()
-
-        files = plugin.get_representation_files(
-            context["project"]["name"],
-            repre_entity
+        project = lib.get_current_resolve_project()
+        media_pool_items = plugin.get_or_import_bin_media(
+            project.GetMediaPool(), requests
         )
+        output = {}
+        for index, request, media_pool_item in zip(
+            indexes, requests, media_pool_items
+        ):
+            if media_pool_item is None:
+                results[index] = LoadItemResult(
+                    batch_items[index],
+                    error=f"Failed to import media: {request[2]}",
+                )
+            else:
+                output[index] = media_pool_item
+        return output
 
-        loader = plugin.ClipLoader(self, context)
-        timeline_item = loader.update(timeline_item, files)
+    def update_batch(self, items):
+        results: list[Optional[LoadItemResult]] = [None] * len(items)
+        containers = [container for container, _ in items]
+        timeline_items = self.get_items(containers)
 
-        # update color of clip regarding the version order
-        self.set_item_color(
-            context["project"]["name"],
-            timeline_item,
-            context["version"]
+        loaders = {}
+        for index, (item, timeline_item) in enumerate(
+            zip(items, timeline_items)
+        ):
+            container, context = item
+            if timeline_item is None:
+                results[index] = LoadItemResult(
+                    item,
+                    error=(
+                        f"Timeline item of container '{container.label}'"
+                        " was not found in the current timeline"
+                    ),
+                )
+                continue
+            loaders[index] = plugin.ClipLoader(context, {})
+
+        media_pool_items = self._get_media_pool_items(
+            items,
+            {index: items[index][1] for index in loaders},
+            loaders,
+            results,
         )
+        latest_version_ids = self.get_latest_version_ids([
+            items[index][1] for index in media_pool_items
+        ])
+
+        # Media pool items of the updated clips, removed when unused
+        previous_media = {}
+        for index, media_pool_item in media_pool_items.items():
+            item = items[index]
+            container, context = item
+            timeline_item = timeline_items[index]
+            try:
+                previous = timeline_item.GetMediaPoolItem()
+                previous_media[previous.GetUniqueId()] = previous
+
+                loaders[index].update(timeline_item, media_pool_item)
+
+                # update color of clip regarding the version order
+                self.set_item_color(
+                    timeline_item, context, latest_version_ids
+                )
+
+                data_imprint = self.get_tag_data(
+                    context, container["name"], container["namespace"]
+                )
+                update_container(timeline_item, data_imprint)
+                results[index] = LoadItemResult(item, [container])
+            except Exception as exc:
+                self.log.warning("Update failed", exc_info=True)
+                results[index] = LoadItemResult.from_exception(item, exc)
 
         # if original media pool item has no remaining usages left
         # remove it from the media pool
-        if int(media_pool_item.GetClipProperty("Usage")) == 0:
-            lib.remove_media_pool_item(media_pool_item)
-
-        data_imprint = self.get_tag_data(context, name, namespace)
-        return update_container(timeline_item, data_imprint)
+        self._remove_unused_media(previous_media.values())
+        return results
 
     def get_tag_data(self, context, name, namespace):
         """Return data to be imprinted on the timeline item marker"""
 
-        repre_entity = context["representation"]
-        version_entity = context["version"]
+        repre_entity = context.representation_entity
+        version_entity = context.version_entity
         version_attributes = version_entity["attrib"]
         colorspace = version_attributes.get("colorSpace", None)
         object_name = "{}_{}".format(name, namespace)
@@ -130,46 +294,67 @@ class LoadClip(plugin.TimelineItemLoader):
         })
         return data
 
-    @classmethod
-    def set_item_color(cls, project_name, timeline_item, version_entity):
+    def set_item_color(self, timeline_item, context, latest_version_ids):
         """Color timeline item based on whether it is outdated or latest"""
-        # get all versions in list
-        last_version_entity = ayon_api.get_last_version_by_product_id(
-            project_name,
-            version_entity["productId"],
-            fields=["name"]
-        )
-        last_version_id = None
-        if last_version_entity:
-            last_version_id = last_version_entity["id"]
-
         # set clip colour
-        if version_entity["id"] == last_version_id:
-            timeline_item.SetClipColor(cls.clip_color_last)
+        if context.version_entity["id"] in latest_version_ids:
+            timeline_item.SetClipColor(self.clip_color_last)
         else:
-            timeline_item.SetClipColor(cls.clip_color)
+            timeline_item.SetClipColor(self.clip_color)
 
-    def remove(self, container):
-        timeline_item = container["_timeline_item"]
-        media_pool_item = timeline_item.GetMediaPoolItem()
+    def remove_batch(self, containers):
+        timeline_items = self.get_items(containers)
+        found_items = [item for item in timeline_items if item is not None]
+        media_pool_items = {}
+        for timeline_item in found_items:
+            media_pool_item = timeline_item.GetMediaPoolItem()
+            media_pool_items[media_pool_item.GetUniqueId()] = media_pool_item
+
         timeline = lib.get_current_timeline()
-
         # DeleteClips function was added in Resolve 18.5+
         # by checking None we can detect whether the
         # function exists in Resolve
-        if timeline.DeleteClips is not None:
-            timeline.DeleteClips([timeline_item])
+        if not found_items:
+            pass
+        elif timeline.DeleteClips is not None:
+            timeline.DeleteClips(found_items)
         else:
             # Resolve versions older than 18.5 can't delete clips via API
             # so all we can do is just remove the ayon marker to 'untag' it
-            if lib.get_ayon_marker(timeline_item):
-                # Note: We must call `get_ayon_marker` because
-                # `delete_ayon_marker` uses a global variable set by
-                # `get_ayon_marker` to delete the right marker
-                # TODO: Improve code to avoid the global `temp_marker_frame`
-                lib.delete_ayon_marker(timeline_item)
+            for timeline_item in found_items:
+                if lib.get_ayon_marker(timeline_item):
+                    # Note: We must call `get_ayon_marker` because
+                    # `delete_ayon_marker` uses a global variable set by
+                    # `get_ayon_marker` to delete the right marker
+                    # TODO: Improve code to avoid the global
+                    #   `temp_marker_frame`
+                    lib.delete_ayon_marker(timeline_item)
 
         # if media pool item has no remaining usages left
         # remove it from the media pool
-        if int(media_pool_item.GetClipProperty("Usage")) == 0:
-            lib.remove_media_pool_item(media_pool_item)
+        self._remove_unused_media(media_pool_items.values())
+
+        results = []
+        for container, timeline_item in zip(containers, timeline_items):
+            if timeline_item is None:
+                results.append(LoadItemResult(
+                    container,
+                    error=(
+                        f"Timeline item of container '{container.label}'"
+                        " was not found in the current timeline"
+                    ),
+                ))
+            else:
+                results.append(LoadItemResult(container))
+        return results
+
+    @staticmethod
+    def _remove_unused_media(media_pool_items):
+        unused = [
+            media_pool_item
+            for media_pool_item in media_pool_items
+            if int(media_pool_item.GetClipProperty("Usage")) == 0
+        ]
+        if unused:
+            media_pool = lib.get_current_resolve_project().GetMediaPool()
+            media_pool.DeleteClips(unused)

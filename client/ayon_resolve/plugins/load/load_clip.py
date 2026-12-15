@@ -120,7 +120,7 @@ class LoadClip(plugin.ResolveLoadPlugin):
             context = item.context
             try:
                 timeline_item = loaders[index].load(media_pool_item)
-                namespace = timeline_item.GetName()
+                namespace = item.namespace or timeline_item.GetName()
 
                 # update color of clip regarding the version order
                 self.set_item_color(

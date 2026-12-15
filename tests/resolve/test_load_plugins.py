@@ -488,10 +488,17 @@ def test_load_clip_new_timeline(host, load_context, entities,
         "LoadClip",
         [
             LoadItem(entities(folder="sh010", kind="mov"), dict(options)),
-            LoadItem(entities(folder="sh020", kind="mov"), dict(options)),
+            LoadItem(
+                entities(folder="sh020", kind="mov"),
+                dict(options),
+                namespace="sh020_plate",
+            ),
         ],
     )
     assert_success(result)
+    assert [c.namespace for c in result.containers] == [
+        "sh010_plateMain_v001.mov", "sh020_plate"
+    ]
     assert resolve_project.GetTimelineCount() == count + 1
     new_timeline = resolve_project.GetCurrentTimeline()
     assert new_timeline.GetUniqueId() != current.GetUniqueId()

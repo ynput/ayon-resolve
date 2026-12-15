@@ -144,21 +144,23 @@ class ResolveLoadPlugin(LoadPlugin):
         self,
         items: list[tuple[ContainerItem, RepresentationContext]],
     ) -> list[LoadItemResult]:
-        """Switch in batches: own containers are updated in one batch,
-        others are loaded in one batch and then removed.
+        """Take over containers of other plugins in one batch.
+
+        They are loaded in one 'load_batch' and then removed in one call,
+            instead of one load and one remove per container. Own
+            containers are switched by the default.
         """
+        results: list[Optional[LoadItemResult]] = [None] * len(items)
         own = []
         others = []
-        for index, item in enumerate(items):
-            if item[0].load_plugin_identifier == self.identifier:
+        for index, (container, _) in enumerate(items):
+            if container.load_plugin_identifier == self.identifier:
                 own.append(index)
             else:
                 others.append(index)
-
-        results: list[Optional[LoadItemResult]] = [None] * len(items)
         if own:
-            update_results = self.update_batch([items[i] for i in own])
-            for index, result in zip(own, update_results):
+            own_results = super().switch_batch([items[i] for i in own])
+            for index, result in zip(own, own_results):
                 results[index] = result
 
         if others:
@@ -169,6 +171,7 @@ class ResolveLoadPlugin(LoadPlugin):
                     context,
                     options=dict(defaults),
                     parent_id=items[index][0].parent_scene_identifier,
+                    replaces=items[index][0],
                 )
                 for index, context in zip(others, contexts)
             ])

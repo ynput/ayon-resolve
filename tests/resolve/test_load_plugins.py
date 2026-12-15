@@ -334,12 +334,17 @@ def test_load_media_batch(host, load_context, entities, resolve_project):
     ]
     assert used == [c.scene_identifier for c in containers]
 
-    # Host records are plain data with stable identifiers
+    # Host records are plain data with stable identifiers, 'objectName'
+    #   is the name of the media
     records = list(host.get_containers())
     assert copy.deepcopy(records) == records
-    assert sorted(r["objectName"] for r in records) == sorted(
-        r["objectName"] for r in host.get_containers()
+    assert sorted(r["scene_identifier"] for r in records) == sorted(
+        r["scene_identifier"] for r in host.get_containers()
     )
+    assert sorted(r["objectName"] for r in records) == [
+        "sh010_plateMain_v001.mov",
+        "sh020_plateMain_v001.[{}-{}].png".format(FIRST_FRAME, LAST_FRAME),
+    ]
     load_context.reset_containers()
     assert set(load_context.get_containers()) == {
         c.scene_identifier for c in containers
@@ -383,7 +388,7 @@ def test_load_media_update_switch_remove(host, load_context, entities,
     assert_success(inventory.change_representations([(container, v2)]))
     (record,) = host.get_containers()
     assert record["representation"] == v2.representation_id
-    assert record["objectName"] == container.scene_identifier
+    assert record["scene_identifier"] == container.scene_identifier
     item = container.transient_data["item"]
     assert item.GetClipProperty("File Path").endswith("sh010_plateMain_v002.mov")
     assert item.GetClipColor() == "Olive"
@@ -455,7 +460,7 @@ def test_load_clip_update_remove(kind, host, load_context, entities,
         (by_repre[old.representation_id], new)
         for old, new in zip(contexts, updates)
     ]))
-    records = {r["objectName"]: r for r in host.get_containers()}
+    records = {r["scene_identifier"]: r for r in host.get_containers()}
     assert set(records) == set(by_id)
     assert sorted(r["representation"] for r in records.values()) == sorted(
         context.representation_id for context in updates
@@ -596,5 +601,5 @@ def test_editorial_package_update(host, load_context, entities,
         r for r in host.get_containers()
         if r["loader"] == "LoadEditorialPackage"
     ]
-    assert record["objectName"] == second.scene_identifier
+    assert record["scene_identifier"] == second.scene_identifier
     assert record["representation"] == contexts[1].representation_id

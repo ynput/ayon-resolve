@@ -5,7 +5,8 @@ clique==1.6.*
 ayon-python-api>=1.0.0
 structlog
 six
-jsonschema
+jsonschema>=2.6.0,<3  # as ayon-core client, newer fails container validation
+attrs  # newer jsonschema brought it, the AYON launcher has it
 platformdirs
 semver
 arrow

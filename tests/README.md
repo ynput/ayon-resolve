@@ -1,7 +1,7 @@
 # Tests against DaVinci Resolve
 
 The tests in `tests/resolve` drive a real DaVinci Resolve: they import
-media, build timelines and run the creators on them. Resolve runs
+media, build timelines and run the creators and loaders on them. Resolve runs
 headless, without a window, so it does not take the mouse or keyboard
 while the tests run. They are not part of CI: they need a Resolve Studio
 licence.
@@ -58,8 +58,9 @@ Set those variables (or `--resolve`) for another install location; the
 runner stops with the missing path when the scripting files are not
 found.
 
-Tested with Resolve Studio 21.2 on macOS, headless and with its window.
-Windows and Linux use the same code with their own paths, not run yet.
+Tested with Resolve Studio 21.2 on macOS, headless and with its window,
+and Resolve Studio 20.3 on Windows, headless. Linux uses the same code
+with its own paths, not run yet.
 
 ## Safety
 
@@ -89,6 +90,11 @@ The creators run with a stub create context, without a server, as in
 ayon-hiero's `tests/hiero`. The hierarchy check mirrors what core's
 `ExtractHierarchyToAYON` does (it slugifies every folder name); it does
 not run that plugin.
+
+The load plugins run through `LoadContext`, as the loader tool and the
+scene inventory call them, on made-up entities whose files are copies of
+the test media. Settings, latest versions and anatomy are stubbed, so no
+server is needed either.
 
 Tests marked `xfail(strict=True, raises=...)` describe known problems:
 they fail once the problem is fixed, so the mark can be dropped. `raises`

@@ -9,7 +9,6 @@ from ayon_core.pipeline.load import (
     ContainerItem,
     LoadError,
     LoadItem,
-    LoadItemResult,
     RepresentationContext,
 )
 
@@ -96,46 +95,22 @@ class LoadEditorialPackage(ResolveLoadPlugin):
             timeline_media_pool_item,
         )
 
-    def update_batch(self, items):
+    def update(
+        self,
+        container: ContainerItem,
+        context: RepresentationContext,
+    ) -> list[ContainerItem]:
         """Load the new version as another timeline.
 
         The timeline of the previous version stays, but is not a container
             anymore. The container of the new timeline replaces it.
         """
-        timeline_media_pool_items = self.get_items(
-            [container for container, _ in items]
-        )
-        results = []
-        for item, timeline_media_pool_item in zip(
-            items, timeline_media_pool_items
-        ):
-            container, context = item
-            try:
-                if timeline_media_pool_item is None:
-                    raise LoadError(
-                        f"Timeline of container '{container.label}'"
-                        " was not found in the media pool"
-                    )
-                new_container = self._update(
-                    container, context, timeline_media_pool_item
-                )
-                results.append(LoadItemResult(item, [new_container]))
-            except Exception as exc:
-                self.log.warning("Update failed", exc_info=True)
-                results.append(LoadItemResult.from_exception(item, exc))
-        new_containers = [
-            container for result in results for container in result.containers
-        ]
-        self.load_context.add_containers(new_containers)
-        return results
-
-    def _update(
-        self,
-        container: ContainerItem,
-        context: RepresentationContext,
-        timeline_media_pool_item,
-    ) -> ContainerItem:
-        """Update the container with the latest version."""
+        (timeline_media_pool_item,) = self.get_items([container])
+        if timeline_media_pool_item is None:
+            raise LoadError(
+                f"Timeline of container '{container.label}'"
+                " was not found in the media pool"
+            )
 
         # Get the latest version of the container data
         clip_data = timeline_media_pool_item.GetMetadata(
@@ -151,7 +126,7 @@ class LoadEditorialPackage(ResolveLoadPlugin):
         timeline_media_pool_item.SetMetadata(
             constants.AYON_TAG_NAME, json.dumps(clip_data))
 
-        return self._load(context, container.scene_data)
+        return [self._load(context, container.scene_data)]
 
     def _get_container_data(
         self,
@@ -163,7 +138,7 @@ class LoadEditorialPackage(ResolveLoadPlugin):
         # add additional metadata from the version to imprint AYON knob
         version_entity = context.version_entity
 
-        for key in ("_item", "name"):
+        for key in ("_item", "name", "scene_identifier"):
             data.pop(key, None)  # remove unnecessary key from the data if it exists
 
         data = {

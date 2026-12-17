@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from typing import Any
 from pathlib import Path
@@ -15,10 +16,14 @@ from ayon_core.pipeline import (
 )
 from ayon_core.pipeline.context_tools import get_current_task_entity
 from ayon_resolve.api.lib import (
+    get_current_resolve_project,
     maintain_current_timeline,
     maintain_page_by_name,
 )
 from ayon_resolve.api.rendering import (
+    RenderOverrideError,
+    get_render_overrides,
+    maintain_settings,
     modify_preset_file,
     render_clip_to_intermediate_file,
     render_timeline_intermediate_file,
@@ -73,11 +78,21 @@ class ExtractProductResources(
             preset_path = Path(self.resolve_preset_path(settings["preset_path"]))
             product_base_type = instance.data["productBaseType"]
 
-            if product_base_type == "editorial_pkg":
-                self._process_editorial_pkg(instance, settings, preset_path)
-            elif product_base_type == "plate":
-                self._process_plate(instance, settings, preset_path)
-            else:
+            if product_base_type in ("editorial_pkg", "plate"):
+                self._warn_missing_colorspace(settings)
+            try:
+                if product_base_type == "editorial_pkg":
+                    self._process_editorial_pkg(
+                        instance, settings, preset_path)
+                elif product_base_type == "plate":
+                    self._process_plate(instance, settings, preset_path)
+            except RenderOverrideError as exc:
+                raise PublishError(
+                    f"Render overrides of output '{settings['name']}'"
+                    " failed.",
+                    description=str(exc),
+                ) from exc
+            if product_base_type not in ("editorial_pkg", "plate"):
                 self.log.warning(
                     "ExtractProductResources: unhandled product base type '%s', skipping.", product_base_type
                 )
@@ -199,6 +214,7 @@ class ExtractProductResources(
         """Flatten the nested preset structure into a render-ready dict."""
         preset_type = preset["output_defs"]["preset_type"]
         fmt = preset["output_defs"][preset_type]
+        overrides = preset["output_defs"].get("render_overrides") or {}
 
         normalized = {
             "name":        preset["shared"]["repre_name"],
@@ -211,9 +227,65 @@ class ExtractProductResources(
             "export_otio": preset["output_defs"].get("export_otio"),
             "otio_rootless": preset["output_defs"].get("otio_rootless"),
             "colorspace": preset["shared"].get("colorspace"),
+            # explicit overrides, for built-in and custom presets
+            "color_output": overrides.get("color_output", "preset"),
+            "render_settings": self._get_render_overrides(overrides),
+            # JSON overrides, only for custom presets
+            "settings_overrides": self._parse_json_overrides(
+                fmt.get("settings_overrides"),
+                "settings_overrides",
+            ),
         }
         self.log.debug(f"{normalized = }")
         return normalized
+
+    def _warn_missing_colorspace(self, settings: dict[str, Any]) -> None:
+        """The OCIO colorspace of the representation is not derived from
+        the Colour Output: name it when the output was changed."""
+        color_output = settings.get("color_output")
+        if color_output in (None, "", "preset") or settings.get("colorspace"):
+            return
+        self.log.warning(
+            f"Output '{settings['name']}' renders with Colour Output"
+            f" '{color_output}' but has no 'Colorspace' in its shared"
+            " attributes: the representation gets no matching OCIO"
+            " colorspace."
+        )
+
+    def _get_render_overrides(self, overrides: dict) -> dict[str, Any]:
+        """Render settings of the 'Render Overrides' of an output def."""
+        try:
+            return get_render_overrides(
+                overrides.get("color_output"),
+                overrides.get("disable_data_burn_in", False),
+            )
+        except ValueError as exc:
+            raise PublishError(
+                f"{exc} Please pick a Colour Output in the Extract Product"
+                " Resources settings of the Resolve addon."
+            )
+
+    def _parse_json_overrides(self, value, label: str) -> dict[str, Any]:
+        """Parse a JSON object string from settings, empty -> {}.
+
+        The server validates the JSON on save, this guards against
+        overrides that reached the settings some other way.
+        """
+        if not value or not str(value).strip():
+            return {}
+        try:
+            data = json.loads(value)
+        except ValueError as exc:
+            raise PublishError(
+                f"Invalid JSON in Extract Product Resources '{label}':"
+                f" {exc}. Please fix it in the Resolve addon settings."
+            )
+        if not isinstance(data, dict):
+            raise PublishError(
+                f"Extract Product Resources '{label}' must be a JSON object"
+                f" like {{\"key\": \"value\"}}, got: {value}"
+            )
+        return data
 
     def resolve_preset_path(self, preset_path):
         """Resolve the path to a render preset file.
@@ -305,13 +377,19 @@ class ExtractProductResources(
             if instance.data.get("creator_settings", {}).get("clear_marks", False):
                 timeline.ClearMarkInOut()
             self.log.info(f"Rendering timeline: {timeline.GetName()}")
-            rendered = render_timeline_intermediate_file(
+            with maintain_settings(
                 timeline,
-                Path(staging_dir),
-                preset_path,
-                settings["file_format"],
-                settings["codec"],
-            )
+                settings.get("settings_overrides"),
+                settings.get("color_output"),
+            ):
+                rendered = render_timeline_intermediate_file(
+                    timeline,
+                    Path(staging_dir),
+                    preset_path,
+                    settings["file_format"],
+                    settings["codec"],
+                    settings.get("render_settings"),
+                )
 
         self.log.debug("Rendered output: %s", rendered)
 
@@ -422,9 +500,18 @@ class ExtractProductResources(
                     f"Unable to set render format '{settings['file_format']}' "
                     f"/ codec '{settings['codec']}'."
                 )
-            rendered = render_clip_to_intermediate_file(
-                timeline_item, staging_dir
-            )
+            # the clip renders from the current timeline
+            timeline = get_current_resolve_project().GetCurrentTimeline()
+            with maintain_settings(
+                timeline,
+                settings.get("settings_overrides"),
+                settings.get("color_output"),
+            ):
+                rendered = render_clip_to_intermediate_file(
+                    timeline_item,
+                    staging_dir,
+                    settings.get("render_settings"),
+                )
 
         representation = {
             "name":       settings["name"],

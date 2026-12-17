@@ -1,3 +1,5 @@
+import json
+
 from pydantic import validator
 from ayon_server.settings import (
     BaseSettingsModel,
@@ -215,6 +217,71 @@ class BuiltinPlateFormatModel(BaseSettingsModel):
         title="Codec",
     )
 
+SETTINGS_OVERRIDES_DESCRIPTION = (
+    "JSON object of project/timeline settings set only while rendering"
+    " and restored afterwards, applied after 'Render Overrides' so they"
+    " win, e.g. {\"colorAcesODT\": \"ACEScg - CSC\"}. A key is set on the"
+    " rendered timeline when it uses custom settings and has that key,"
+    " otherwise on the project. A key Resolve refuses is skipped with a"
+    " warning. List the keys in the Resolve console with"
+    " 'project.GetSetting()' or 'timeline.GetSetting()'."
+)
+
+
+def _validate_json_object(value: str) -> str:
+    """Allow empty or a JSON object, fail on save otherwise."""
+    if not value or not value.strip():
+        return ""
+    try:
+        data = json.loads(value)
+    except ValueError as exc:
+        raise ValueError(f"Invalid JSON: {exc}")
+    if not isinstance(data, dict):
+        raise ValueError('Must be a JSON object like {"key": "value"}.')
+    return value
+
+
+def _color_output_enum():
+    return [
+        {"value": "preset", "label": "Keep render preset tags"},
+        {"value": "project", "label": "Same as project output (tags only)"},
+        {"value": "rec709_gamma24", "label": "Rec.709 Gamma 2.4 (BT.1886)"},
+        {"value": "srgb", "label": "sRGB"},
+        {"value": "p3d65_gamma26", "label": "P3-D65 Gamma 2.6"},
+        {"value": "rec2020_gamma24", "label": "Rec.2020 Gamma 2.4"},
+        {"value": "acescg", "label": "ACEScg (linear AP1)"},
+    ]
+
+
+class RenderOverridesModel(BaseSettingsModel):
+    """Render options a render preset XML does not keep."""
+    _layout = "expanded"
+    color_output: str = SettingsField(
+        "preset",
+        title="Colour Output",
+        enum_resolver=_color_output_enum,
+        description=(
+            "'Keep render preset tags' renders as before. 'Same as project"
+            " output' keeps the project/timeline output and tags the file"
+            " with it. Any other value switches the output transform only"
+            " while rendering (ACES Output Transform, or the output colour"
+            " space of DaVinci YRGB Color Managed, which needs automatic"
+            " color management off) and tags the file with it; the grading"
+            " setup is restored after. Plain DaVinci YRGB has no output"
+            " transform: there the file is only tagged. Set 'Colorspace' in"
+            " the shared attributes to the matching OCIO colorspace."
+        ),
+    )
+    disable_data_burn_in: bool = SettingsField(
+        False,
+        title="Disable Data Burn-in",
+        description=(
+            "Render without the project's data burn-in."
+            " Needs DaVinci Resolve 21.0.4 or newer."
+        ),
+    )
+
+
 class CustomPresetModel(BaseSettingsModel):
     _layout = "expanded"
     format: str = SettingsField(
@@ -231,6 +298,17 @@ class CustomPresetModel(BaseSettingsModel):
         "H.264",
         title="Codec",
     )
+    settings_overrides: str = SettingsField(
+        "",
+        title="Project/Timeline Settings during Render (JSON)",
+        description=SETTINGS_OVERRIDES_DESCRIPTION,
+        widget="textarea",
+    )
+
+    @validator("settings_overrides")
+    def validate_json_object(cls, value):
+        return _validate_json_object(value)
+
 
 class TimelineIntermediateFormatModel(BaseSettingsModel):
     _layout = "expanded"
@@ -262,6 +340,11 @@ class TimelineIntermediateFormatModel(BaseSettingsModel):
         default_factory=CustomPresetModel,
         title="Custom Preset",
     )
+    render_overrides: RenderOverridesModel = SettingsField(
+        default_factory=RenderOverridesModel,
+        title="Render Overrides",
+        section="Render Overrides",
+    )
 
 class PlateFormatModel(BaseSettingsModel):
     _layout = "expanded"
@@ -283,6 +366,11 @@ class PlateFormatModel(BaseSettingsModel):
     with_handles: bool = SettingsField(
         False,
         title="With Handles",
+    )
+    render_overrides: RenderOverridesModel = SettingsField(
+        default_factory=RenderOverridesModel,
+        title="Render Overrides",
+        section="Render Overrides",
     )
 
 

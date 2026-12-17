@@ -21,6 +21,7 @@ from ayon_resolve.api.lib import (
     maintain_page_by_name,
 )
 from ayon_resolve.api.rendering import (
+    RenderOverrideError,
     get_render_overrides,
     maintain_settings,
     modify_preset_file,
@@ -77,11 +78,20 @@ class ExtractProductResources(
             preset_path = Path(self.resolve_preset_path(settings["preset_path"]))
             product_base_type = instance.data["productBaseType"]
 
-            if product_base_type == "editorial_pkg":
-                self._process_editorial_pkg(instance, settings, preset_path)
-            elif product_base_type == "plate":
-                self._process_plate(instance, settings, preset_path)
-            else:
+            self._warn_missing_colorspace(settings)
+            try:
+                if product_base_type == "editorial_pkg":
+                    self._process_editorial_pkg(
+                        instance, settings, preset_path)
+                elif product_base_type == "plate":
+                    self._process_plate(instance, settings, preset_path)
+            except RenderOverrideError as exc:
+                raise PublishError(
+                    f"Render overrides of output '{settings['name']}'"
+                    " failed.",
+                    description=str(exc),
+                ) from exc
+            if product_base_type not in ("editorial_pkg", "plate"):
                 self.log.warning(
                     "ExtractProductResources: unhandled product base type '%s', skipping.", product_base_type
                 )
@@ -218,10 +228,7 @@ class ExtractProductResources(
             "colorspace": preset["shared"].get("colorspace"),
             # explicit overrides, for built-in and custom presets
             "color_output": overrides.get("color_output", "preset"),
-            "render_settings": get_render_overrides(
-                overrides.get("color_output"),
-                overrides.get("disable_data_burn_in", False),
-            ),
+            "render_settings": self._get_render_overrides(overrides),
             # JSON overrides, only for custom presets
             "settings_overrides": self._parse_json_overrides(
                 fmt.get("settings_overrides"),
@@ -231,11 +238,37 @@ class ExtractProductResources(
         self.log.debug(f"{normalized = }")
         return normalized
 
+    def _warn_missing_colorspace(self, settings: dict[str, Any]) -> None:
+        """The OCIO colorspace of the representation is not derived from
+        the Colour Output: name it when the output was changed."""
+        color_output = settings.get("color_output")
+        if color_output in (None, "", "preset") or settings.get("colorspace"):
+            return
+        self.log.warning(
+            f"Output '{settings['name']}' renders with Colour Output"
+            f" '{color_output}' but has no 'Colorspace' in its shared"
+            " attributes: the representation gets no matching OCIO"
+            " colorspace."
+        )
+
+    def _get_render_overrides(self, overrides: dict) -> dict[str, Any]:
+        """Render settings of the 'Render Overrides' of an output def."""
+        try:
+            return get_render_overrides(
+                overrides.get("color_output"),
+                overrides.get("disable_data_burn_in", False),
+            )
+        except ValueError as exc:
+            raise PublishError(
+                f"{exc} Please pick a Colour Output in the Extract Product"
+                " Resources settings of the Resolve addon."
+            )
+
     def _parse_json_overrides(self, value, label: str) -> dict[str, Any]:
         """Parse a JSON object string from settings, empty -> {}.
 
-        The server validates the JSON on save, this only guards against
-        values stored before the validation existed.
+        The server validates the JSON on save, this guards against
+        overrides that reached the settings some other way.
         """
         if not value or not str(value).strip():
             return {}

@@ -111,6 +111,23 @@ _ACES_MODES = ("acescc", "acescct")
 _MANAGED_MODES = ("davinciYRGBColorManaged", "davinciYRGBColorManagedv2")
 
 
+class RenderOverrideError(RuntimeError):
+    """Resolve refused a render override the settings ask for."""
+
+
+def _as_setting(value) -> str:
+    """A value as Resolve settings take it: strings, '1'/'0' for bools.
+
+    Resolve returns a few settings as numbers (e.g. 'timelineFrameRate'
+    24.0) but sets them from strings without a needless '.0'.
+    """
+    if isinstance(value, bool):
+        return "1" if value else "0"
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def _resolve_version() -> str:
     from . import bmdvr
 
@@ -163,8 +180,8 @@ def apply_render_settings(bmr_project, render_settings: dict | None) -> None:
             accepted by ``Project.SetRenderSettings``.
 
     Raises:
-        RuntimeError: Resolve refused a key or value. The render would not
-            be what the settings ask for, so it does not go on.
+        RenderOverrideError: Resolve refused a key or value. The render
+            would not be what the settings ask for, so it does not go on.
     """
     refused = []
     for key, value in (render_settings or {}).items():
@@ -173,7 +190,7 @@ def apply_render_settings(bmr_project, render_settings: dict | None) -> None:
         else:
             refused.append(f"{key} = {value!r}")
     if refused:
-        raise RuntimeError(
+        raise RenderOverrideError(
             "DaVinci Resolve {} refused the render settings: {}. The key or"
             " the value is not available for this format or Resolve"
             " version, please change 'Render Overrides' in the Extract"
@@ -188,7 +205,11 @@ def _settings_owner(timeline, project, key: str):
     A timeline with 'useCustomSettings' owns the settings it knows (e.g.
     its own ACES ODT), everything else lives on the project.
     """
-    if timeline is not None and timeline.GetSetting("useCustomSettings") == "1":
+    uses_custom = (
+        timeline is not None
+        and timeline.GetSetting("useCustomSettings") == "1"
+    )
+    if uses_custom:
         timeline_settings = timeline.GetSetting() or {}
         if key in timeline_settings:
             return timeline, f"timeline '{timeline.GetName()}'"
@@ -211,10 +232,10 @@ class _SettingsSwap:
         """Set one setting, True when it has the value now."""
         owner, label = _settings_owner(self.timeline, self.project, key)
         previous = owner.GetSetting(key)
-        if str(previous) == str(value):
+        if _as_setting(previous) == _as_setting(value):
             log.info(f"{label} setting '{key}' already {value!r}.")
             return True
-        if not owner.SetSetting(key, str(value)):
+        if not owner.SetSetting(key, _as_setting(value)):
             return False
         self.restore.append((owner, label, key, previous))
         log.info(
@@ -227,7 +248,7 @@ class _SettingsSwap:
         """Set the first of *values* Resolve takes, fail when none."""
         if any(self.set(key, value) for value in values):
             return
-        raise RuntimeError(
+        raise RenderOverrideError(
             "DaVinci Resolve {} refused '{}' = {} on the {}.".format(
                 _resolve_version(),
                 key,
@@ -238,7 +259,7 @@ class _SettingsSwap:
 
     def put_back(self) -> None:
         for owner, label, key, previous in reversed(self.restore):
-            if owner.SetSetting(key, str(previous)):
+            if owner.SetSetting(key, _as_setting(previous)):
                 log.info(f"Restored {label} setting {key} = {previous!r}")
             else:
                 log.error(
@@ -256,6 +277,12 @@ def _set_color_output(swap: _SettingsSwap, color_output: str) -> None:
     YRGB Color Managed. Plain DaVinci YRGB has no output transform: the
     file is what the grade outputs, only the tags of the render say which
     output it is.
+
+    Raises:
+        RenderOverrideError: Resolve refused the output, or the project
+            uses automatic colour management: turning it off for the
+            render brings back the manual colour spaces, which change the
+            look, not only the output.
     """
     spec = COLOR_OUTPUTS[color_output]
     mode = swap.get("colorScienceMode")
@@ -263,14 +290,19 @@ def _set_color_output(swap: _SettingsSwap, color_output: str) -> None:
         swap.set_first("colorAcesODT", spec["aces_odt"])
         return
     if mode not in _MANAGED_MODES:
-        log.info(
+        log.warning(
             f"Colour science '{mode}' has no output transform, the render"
-            f" is only tagged as '{color_output}'."
+            f" is only tagged as '{color_output}': the grade must output"
+            " it."
         )
         return
-    # the automatic colour management derives the output from its preset
     if swap.get("isAutoColorManage") == "1":
-        swap.set_first("isAutoColorManage", ("0",))
+        raise RenderOverrideError(
+            f"Colour Output '{color_output}' cannot switch the output of"
+            " a project with automatic colour management. Please turn"
+            " 'Automatic color management' off in Project Settings > Color"
+            " Management, or set Colour Output to 'Same as project output'."
+        )
     if swap.get("separateColorSpaceAndGamma") == "1":
         color_space, gamma = spec["output_separate"]
         swap.set_first("colorSpaceOutput", (color_space,))
@@ -302,8 +334,9 @@ def maintain_settings(
             the output transform to; 'preset', 'project' or None keep it.
 
     Raises:
-        RuntimeError: Resolve refused the output transform of
-            *color_output*.
+        RenderOverrideError: Resolve refused the output transform of
+            *color_output*, or cannot switch it (automatic colour
+            management).
     """
     swap = _SettingsSwap(timeline, get_current_resolve_project())
     try:

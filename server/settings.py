@@ -265,8 +265,10 @@ class RenderOverridesModel(BaseSettingsModel):
             " output' keeps the project/timeline output and tags the file"
             " with it. Any other value switches the output transform only"
             " while rendering (ACES Output Transform, or the output colour"
-            " space of DaVinci YRGB Color Managed) and tags the file with"
-            " it; the grading setup is restored after. Set 'Colorspace' in"
+            " space of DaVinci YRGB Color Managed, which needs automatic"
+            " color management off) and tags the file with it; the grading"
+            " setup is restored after. Plain DaVinci YRGB has no output"
+            " transform: there the file is only tagged. Set 'Colorspace' in"
             " the shared attributes to the matching OCIO colorspace."
         ),
     )
@@ -275,7 +277,7 @@ class RenderOverridesModel(BaseSettingsModel):
         title="Disable Data Burn-in",
         description=(
             "Render without the project's data burn-in."
-            " Needs DaVinci Resolve 21 or newer."
+            " Needs DaVinci Resolve 21.0.4 or newer."
         ),
     )
 

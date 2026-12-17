@@ -2,10 +2,12 @@
 
 The timeline renders through the bundled QuickTime H.264 preset, the way
 the editorial package does, and 'ffprobe' reads the colour tags Resolve
-wrote. The project is ACEScct with the output transform 'sRGB Piecewise':
+wrote. The pixels of a render with an override are compared with a render
+where the same output is set in the project by hand: they must be equal. The project is ACEScct with the output transform 'sRGB Piecewise':
 the preset tags such a render as Rec.709, which is the reported problem.
 Every override must leave the project and timeline settings as they were.
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -40,9 +42,32 @@ EXPECTED_TAGS = {
     "acescg": (None, "linear"),
 }
 
-pytestmark = pytest.mark.skipif(
-    shutil.which("ffprobe") is None, reason="needs ffprobe on PATH"
+# project settings the tests change, put back after each test: the
+# project is shared by the whole session
+COLOR_KEYS = (
+    "colorScienceMode",
+    "colorAcesODT",
+    "isAutoColorManage",
+    "separateColorSpaceAndGamma",
+    "colorSpaceOutput",
+    "colorSpaceOutputGamma",
+    "useColorSpaceAwareGradingTools",
 )
+
+pytestmark = pytest.mark.skipif(
+    shutil.which("ffprobe") is None or shutil.which("ffmpeg") is None,
+    reason="needs ffprobe and ffmpeg on PATH",
+)
+
+
+@pytest.fixture(autouse=True)
+def restore_color_settings(resolve_project):
+    before = {key: resolve_project.GetSetting(key) for key in COLOR_KEYS}
+    yield
+    # colour science first, the keys of its mode exist only after it
+    for key in COLOR_KEYS:
+        if resolve_project.GetSetting(key) != before[key]:
+            resolve_project.SetSetting(key, before[key])
 
 
 @pytest.fixture
@@ -74,6 +99,31 @@ def _probe(path):
     )
     stream = json.loads(result.stdout)["streams"][0]
     return stream.get("color_primaries"), stream.get("color_transfer")
+
+
+def _exr_equal(first, second):
+    """True when 'oiiotool --diff' finds the two images equal."""
+    if shutil.which("oiiotool") is None:
+        pytest.skip("needs oiiotool on PATH")
+    result = subprocess.run(
+        ["oiiotool", "--diff", str(first), str(second)],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode == 0
+
+
+def _frame_hash(path):
+    """Hash of the first frame decoded to RGB, to compare pixels."""
+    result = subprocess.run(
+        [
+            "ffmpeg", "-v", "error", "-i", str(path), "-frames:v", "1",
+            "-f", "rawvideo", "-pix_fmt", "rgb48le", "-",
+        ],
+        capture_output=True,
+        check=True,
+    )
+    return hashlib.sha1(result.stdout).hexdigest()
 
 
 def _render(rendering, timeline, target_dir, render_settings=None):
@@ -111,6 +161,29 @@ def test_same_as_project_tags_follow_the_output(
 
 
 @pytest.mark.parametrize("color_output", sorted(EXPECTED_TAGS))
+def test_color_output_pixels_match_the_output_set_by_hand(
+    rendering, resolve_project, aces_timeline, tmp_path, color_output
+):
+    with rendering.maintain_settings(aces_timeline, None, color_output):
+        override = _render(rendering, aces_timeline, tmp_path / "override")
+        odt = resolve_project.GetSetting("colorAcesODT")
+    assert resolve_project.GetSetting("colorAcesODT") == PROJECT_ODT
+
+    assert resolve_project.SetSetting("colorAcesODT", odt)
+    by_hand = _render(rendering, aces_timeline, tmp_path / "by_hand")
+    assert _frame_hash(override) == _frame_hash(by_hand)
+
+
+def test_color_output_changes_the_pixels(
+    rendering, aces_timeline, tmp_path
+):
+    project_output = _render(rendering, aces_timeline, tmp_path / "project")
+    with rendering.maintain_settings(aces_timeline, None, "rec709_gamma24"):
+        override = _render(rendering, aces_timeline, tmp_path / "override")
+    assert _frame_hash(override) != _frame_hash(project_output)
+
+
+@pytest.mark.parametrize("color_output", sorted(EXPECTED_TAGS))
 def test_color_output_renders_and_restores(
     rendering, resolve_project, aces_timeline, tmp_path, color_output
 ):
@@ -139,26 +212,118 @@ def test_timeline_with_custom_settings_owns_the_override(
         assert resolve_project.GetSetting("colorAcesODT") == PROJECT_ODT
 
     assert aces_timeline.GetSetting("colorAcesODT") == "P3-D65"
+    assert aces_timeline.SetSetting("useCustomSettings", "0")
 
 
-def test_davinci_color_managed_output_is_switched_and_restored(
+def _managed_project(project, separate):
+    assert project.SetSetting("colorScienceMode", "davinciYRGBColorManagedv2")
+    assert project.SetSetting("isAutoColorManage", "0")
+    assert project.SetSetting("separateColorSpaceAndGamma", separate)
+    if separate == "1":
+        assert project.SetSetting("colorSpaceOutput", "Rec.709")
+        assert project.SetSetting("colorSpaceOutputGamma", "Gamma 2.4")
+    else:
+        assert project.SetSetting("colorSpaceOutput", "Rec.709 Gamma 2.4")
+
+
+@pytest.mark.parametrize("separate", ["0", "1"])
+@pytest.mark.parametrize("color_output", sorted(EXPECTED_TAGS))
+def test_davinci_color_managed_takes_every_output(
+    rendering, resolve_project, timeline, color_output, separate
+):
+    timeline.add_clips(["clip.mov"])
+    current = resolve_project.GetCurrentTimeline()
+    _managed_project(resolve_project, separate)
+    before = (
+        resolve_project.GetSetting("colorSpaceOutput"),
+        resolve_project.GetSetting("colorSpaceOutputGamma"),
+    )
+    spec = rendering.COLOR_OUTPUTS[color_output]
+    expected = (
+        spec["output_separate"] if separate == "1"
+        else (spec["output"], before[1])
+    )
+
+    with rendering.maintain_settings(current, None, color_output):
+        assert (
+            resolve_project.GetSetting("colorSpaceOutput"),
+            resolve_project.GetSetting("colorSpaceOutputGamma"),
+        ) == expected
+
+    assert (
+        resolve_project.GetSetting("colorSpaceOutput"),
+        resolve_project.GetSetting("colorSpaceOutputGamma"),
+    ) == before
+
+
+def test_davinci_color_managed_pixels_match_the_output_set_by_hand(
+    rendering, resolve_project, timeline, tmp_path
+):
+    timeline.add_clips(["clip.mov"])
+    current = resolve_project.GetCurrentTimeline()
+    _managed_project(resolve_project, "0")
+    assert resolve_project.SetSetting("colorSpaceOutput", "Rec.709 Gamma 2.4")
+
+    with rendering.maintain_settings(current, None, "srgb"):
+        override = _render(rendering, current, tmp_path / "override")
+    assert resolve_project.GetSetting("colorSpaceOutput") == "Rec.709 Gamma 2.4"
+
+    assert resolve_project.SetSetting("colorSpaceOutput", "sRGB")
+    by_hand = _render(rendering, current, tmp_path / "by_hand")
+    assert _frame_hash(override) == _frame_hash(by_hand)
+
+
+def test_automatic_color_management_is_not_switched_off(
     rendering, resolve_project, timeline
 ):
+    """Turning it off brings back the manual colour spaces: the look
+    would change, not only the output."""
     timeline.add_clips(["clip.mov"])
     current = resolve_project.GetCurrentTimeline()
     assert resolve_project.SetSetting(
         "colorScienceMode", "davinciYRGBColorManagedv2"
     )
-    assert resolve_project.SetSetting("isAutoColorManage", "0")
-    assert resolve_project.SetSetting("separateColorSpaceAndGamma", "1")
-    assert resolve_project.SetSetting("colorSpaceOutput", "Rec.709")
-    assert resolve_project.SetSetting("colorSpaceOutputGamma", "Gamma 2.4")
+    assert resolve_project.SetSetting("isAutoColorManage", "1")
+
+    with pytest.raises(
+        rendering.RenderOverrideError, match="automatic colour management"
+    ):
+        with rendering.maintain_settings(current, None, "srgb"):
+            pass
+    assert resolve_project.GetSetting("isAutoColorManage") == "1"
+
+
+def test_plain_davinci_yrgb_is_only_tagged(
+    rendering, resolve_project, timeline, tmp_path
+):
+    timeline.add_clips(["clip.mov"])
+    current = resolve_project.GetCurrentTimeline()
+    assert resolve_project.SetSetting("colorScienceMode", "davinciYRGB")
+    before = resolve_project.GetSetting()
 
     with rendering.maintain_settings(current, None, "srgb"):
-        assert resolve_project.GetSetting("colorSpaceOutputGamma") == "sRGB"
+        assert resolve_project.GetSetting() == before
+        rendered = _render(
+            rendering,
+            current,
+            tmp_path,
+            rendering.get_render_overrides("srgb"),
+        )
+    assert _probe(rendered) == EXPECTED_TAGS["srgb"]
 
-    assert resolve_project.GetSetting("colorSpaceOutput") == "Rec.709"
-    assert resolve_project.GetSetting("colorSpaceOutputGamma") == "Gamma 2.4"
+
+def test_json_values_are_sent_as_resolve_strings(
+    rendering, resolve_project, aces_timeline
+):
+    assert resolve_project.SetSetting("useColorSpaceAwareGradingTools", "0")
+    with rendering.maintain_settings(
+        aces_timeline, {"useColorSpaceAwareGradingTools": True}
+    ):
+        assert (
+            resolve_project.GetSetting("useColorSpaceAwareGradingTools")
+            == "1"
+        )
+    assert resolve_project.GetSetting("useColorSpaceAwareGradingTools") == "0"
 
 
 def test_settings_are_restored_when_the_render_fails(
@@ -189,13 +354,17 @@ def test_refused_json_override_is_skipped(
 def test_refused_render_setting_stops_the_render(
     rendering, resolve_project, aces_timeline
 ):
-    with pytest.raises(RuntimeError, match="GammaTag"):
+    with pytest.raises(rendering.RenderOverrideError, match="GammaTag"):
         rendering.apply_render_settings(
             resolve_project, {"GammaTag": "no such gamma"}
         )
 
 
-def test_data_burn_in_can_be_disabled(rendering, aces_timeline, tmp_path):
+def test_data_burn_in_override_is_accepted(
+    rendering, aces_timeline, tmp_path
+):
+    """The key is taken and the render goes on; whether a burn-in was on
+    is a project preset the API cannot set up."""
     rendered = _render(
         rendering,
         aces_timeline,
@@ -205,26 +374,35 @@ def test_data_burn_in_can_be_disabled(rendering, aces_timeline, tmp_path):
     assert os.path.exists(rendered)
 
 
-def test_exr_clip_takes_the_acescg_tags(
+def test_exr_clip_pixels_match_the_output_set_by_hand(
     rendering, resolve_project, aces_timeline, tmp_path
 ):
-    """A plate renders EXR: the tags must be accepted there too."""
+    """A plate renders EXR. Resolve takes the tags there but writes no
+    chromaticities, so the pixels are what counts."""
     from pathlib import Path
 
     from ayon_resolve.api.lib import maintain_page_by_name
 
     item = aces_timeline.GetItemListInTrack("video", 1)[0]
-    with maintain_page_by_name("Deliver"):
-        assert rendering.set_render_preset_from_file(CLIP_PRESET)
-        assert rendering.set_format_and_codec("EXR", "RGB half (DWAA)")
-        with rendering.maintain_settings(aces_timeline, None, "acescg"):
+
+    def render(target_dir, render_settings=None):
+        with maintain_page_by_name("Deliver"):
+            assert rendering.set_render_preset_from_file(CLIP_PRESET)
+            assert rendering.set_format_and_codec("EXR", "RGB half (DWAA)")
             rendered = rendering.render_clip_to_intermediate_file(
-                item,
-                Path(tmp_path),
-                rendering.get_render_overrides("acescg"),
+                item, Path(target_dir), render_settings
             )
-    assert rendered
+        return rendered[0] if isinstance(rendered, list) else rendered
+
+    with rendering.maintain_settings(aces_timeline, None, "acescg"):
+        override = render(
+            tmp_path / "override", rendering.get_render_overrides("acescg")
+        )
     assert resolve_project.GetSetting("colorAcesODT") == PROJECT_ODT
+
+    assert resolve_project.SetSetting("colorAcesODT", "ACEScg - CSC")
+    by_hand = render(tmp_path / "by_hand")
+    assert _exr_equal(override, by_hand)
 
 
 def _output_def(preset_type, render_overrides=None, settings_overrides=""):

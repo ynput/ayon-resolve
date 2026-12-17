@@ -68,29 +68,118 @@ def _collect_rendered_files(
     )
 
 
+# Colour outputs offered by the 'Render Overrides' settings. Each lists the
+# values Resolve takes for that output per colour science, the newest
+# Resolve names first (Resolve 21 renamed e.g. 'Rec.709' to
+# 'Rec.709 BT.1886'), and the colour space / gamma tags of the render.
+COLOR_OUTPUTS = {
+    "rec709_gamma24": {
+        "aces_odt": ("Rec.709 BT.1886", "Rec.709"),
+        "output": "Rec.709 Gamma 2.4",
+        "output_separate": ("Rec.709", "Gamma 2.4"),
+        "tags": ("Rec.709", "Gamma 2.4"),
+    },
+    "srgb": {
+        "aces_odt": ("sRGB Piecewise", "sRGB"),
+        "output": "sRGB",
+        "output_separate": ("Rec.709", "sRGB"),
+        "tags": ("Rec.709", "sRGB"),
+    },
+    "p3d65_gamma26": {
+        "aces_odt": ("P3-D65",),
+        "output": "P3-D65",
+        "output_separate": ("P3-D65", "Gamma 2.6"),
+        "tags": ("P3-D65", "Gamma 2.6"),
+    },
+    "rec2020_gamma24": {
+        "aces_odt": ("Rec.2020",),
+        "output": "Rec.2020 Gamma 2.4",
+        "output_separate": ("Rec.2020", "Gamma 2.4"),
+        "tags": ("Rec.2020", "Gamma 2.4"),
+    },
+    "acescg": {
+        "aces_odt": ("ACEScg - CSC", "ACEScg"),
+        "output": "ACEScg",
+        "output_separate": ("ACES (AP1)", "Linear"),
+        "tags": ("ACES (AP1)", "Linear"),
+    },
+}
+# keep the tags of the render preset / tag as the project output
+COLOR_OUTPUT_PRESET = "preset"
+COLOR_OUTPUT_PROJECT = "project"
+_ACES_MODES = ("acescc", "acescct")
+_MANAGED_MODES = ("davinciYRGBColorManaged", "davinciYRGBColorManagedv2")
+
+
+def _resolve_version() -> str:
+    from . import bmdvr
+
+    try:
+        return bmdvr.GetVersionString()
+    except Exception:  # only used in messages
+        return "unknown"
+
+
+def get_render_overrides(
+    color_output: str | None = None,
+    disable_data_burn_in: bool = False,
+) -> dict:
+    """Render settings of the explicit 'Render Overrides' settings.
+
+    Args:
+        color_output (str | None): 'preset' (or None) keeps the tags of the
+            render preset, 'project' tags the file as the project or
+            timeline output, any key of ``COLOR_OUTPUTS`` tags it as that
+            output.
+        disable_data_burn_in (bool): Render without the data burn-in.
+
+    Returns:
+        dict: Render setting name -> value for ``Project.SetRenderSettings``.
+    """
+    render_settings = {}
+    if color_output == COLOR_OUTPUT_PROJECT:
+        render_settings["ColorSpaceTag"] = "Same as Project"
+        render_settings["GammaTag"] = "Same as Project"
+    elif color_output in COLOR_OUTPUTS:
+        color_space, gamma = COLOR_OUTPUTS[color_output]["tags"]
+        render_settings["ColorSpaceTag"] = color_space
+        render_settings["GammaTag"] = gamma
+    elif color_output not in (None, "", COLOR_OUTPUT_PRESET):
+        raise ValueError(f"Unknown colour output '{color_output}'.")
+    if disable_data_burn_in:
+        render_settings["DataBurnIn"] = "None"
+    return render_settings
+
+
 def apply_render_settings(bmr_project, render_settings: dict | None) -> None:
-    """Apply extra render settings from AYON settings, key by key.
+    """Apply render settings key by key, after the render preset was loaded.
 
-    Applied one by one so an unknown key (e.g. ``DataBurnIn`` before
-    Resolve 21) or an invalid value only skips that key with a warning
-    instead of failing all of them silently.
-
-    Must be called after the render preset was loaded, loading a preset
-    resets the render settings.
+    Loading a preset resets the render settings, so this must come after
+    it. Each key is set alone so the error names the one Resolve refused.
 
     Args:
         bmr_project: Resolve project.
         render_settings (dict | None): Render setting name -> value as
             accepted by ``Project.SetRenderSettings``.
+
+    Raises:
+        RuntimeError: Resolve refused a key or value. The render would not
+            be what the settings ask for, so it does not go on.
     """
+    refused = []
     for key, value in (render_settings or {}).items():
         if bmr_project.SetRenderSettings({key: value}):
             log.info(f"Render setting override: {key} = {value!r}")
         else:
-            log.warning(
-                f"Render setting override '{key}' = {value!r} was refused"
-                " by Resolve (unknown key or invalid value), skipped."
-            )
+            refused.append(f"{key} = {value!r}")
+    if refused:
+        raise RuntimeError(
+            "DaVinci Resolve {} refused the render settings: {}. The key or"
+            " the value is not available for this format or Resolve"
+            " version, please change 'Render Overrides' in the Extract"
+            " Product Resources settings.".format(
+                _resolve_version(), ", ".join(refused))
+        )
 
 
 def _settings_owner(timeline, project, key: str):
@@ -106,9 +195,97 @@ def _settings_owner(timeline, project, key: str):
     return project, "project"
 
 
+class _SettingsSwap:
+    """Set project/timeline settings and remember how to put them back."""
+
+    def __init__(self, timeline, project):
+        self.timeline = timeline
+        self.project = project
+        self.restore = []
+
+    def get(self, key: str):
+        owner, _ = _settings_owner(self.timeline, self.project, key)
+        return owner.GetSetting(key)
+
+    def set(self, key: str, value) -> bool:
+        """Set one setting, True when it has the value now."""
+        owner, label = _settings_owner(self.timeline, self.project, key)
+        previous = owner.GetSetting(key)
+        if str(previous) == str(value):
+            log.info(f"{label} setting '{key}' already {value!r}.")
+            return True
+        if not owner.SetSetting(key, str(value)):
+            return False
+        self.restore.append((owner, label, key, previous))
+        log.info(
+            f"{label} setting override: {key} = {value!r}"
+            f" (was {previous!r})"
+        )
+        return True
+
+    def set_first(self, key: str, values) -> None:
+        """Set the first of *values* Resolve takes, fail when none."""
+        if any(self.set(key, value) for value in values):
+            return
+        raise RuntimeError(
+            "DaVinci Resolve {} refused '{}' = {} on the {}.".format(
+                _resolve_version(),
+                key,
+                " / ".join(repr(value) for value in values),
+                _settings_owner(self.timeline, self.project, key)[1],
+            )
+        )
+
+    def put_back(self) -> None:
+        for owner, label, key, previous in reversed(self.restore):
+            if owner.SetSetting(key, str(previous)):
+                log.info(f"Restored {label} setting {key} = {previous!r}")
+            else:
+                log.error(
+                    f"Failed to restore {label} setting {key} to"
+                    f" {previous!r}, please reset it manually."
+                )
+        self.restore = []
+
+
+def _set_color_output(swap: _SettingsSwap, color_output: str) -> None:
+    """Switch the output colour of the project/timeline to *color_output*.
+
+    The output transform depends on the colour science: the ACES Output
+    Transform for ACES, the output colour space (and gamma) for DaVinci
+    YRGB Color Managed. Plain DaVinci YRGB has no output transform: the
+    file is what the grade outputs, only the tags of the render say which
+    output it is.
+    """
+    spec = COLOR_OUTPUTS[color_output]
+    mode = swap.get("colorScienceMode")
+    if mode in _ACES_MODES:
+        swap.set_first("colorAcesODT", spec["aces_odt"])
+        return
+    if mode not in _MANAGED_MODES:
+        log.info(
+            f"Colour science '{mode}' has no output transform, the render"
+            f" is only tagged as '{color_output}'."
+        )
+        return
+    # the automatic colour management derives the output from its preset
+    if swap.get("isAutoColorManage") == "1":
+        swap.set_first("isAutoColorManage", ("0",))
+    if swap.get("separateColorSpaceAndGamma") == "1":
+        color_space, gamma = spec["output_separate"]
+        swap.set_first("colorSpaceOutput", (color_space,))
+        swap.set_first("colorSpaceOutputGamma", (gamma,))
+    else:
+        swap.set_first("colorSpaceOutput", (spec["output"],))
+
+
 @contextlib.contextmanager
-def maintain_settings(timeline, overrides: dict | None):
-    """Temporarily override project/timeline settings, e.g. the ACES ODT.
+def maintain_settings(
+    timeline,
+    overrides: dict | None = None,
+    color_output: str | None = None,
+):
+    """Temporarily override project/timeline settings while rendering.
 
     Each key is set where it is effective: on the timeline when it uses
     custom settings and has the key, otherwise on the project. Previous
@@ -117,40 +294,30 @@ def maintain_settings(timeline, overrides: dict | None):
 
     Args:
         timeline: Timeline being rendered, None for project only.
-        overrides (dict | None): Setting name -> value. Values are sent
+        overrides (dict | None): Setting name -> value, the JSON of a
+            custom preset. Applied after *color_output*, so they win. A
+            key Resolve refuses is skipped with a warning. Values are sent
             as strings, Resolve settings are string based.
+        color_output (str | None): A key of ``COLOR_OUTPUTS`` to switch
+            the output transform to; 'preset', 'project' or None keep it.
+
+    Raises:
+        RuntimeError: Resolve refused the output transform of
+            *color_output*.
     """
-    project = get_current_resolve_project()
-    restore = []
+    swap = _SettingsSwap(timeline, get_current_resolve_project())
     try:
+        if color_output in COLOR_OUTPUTS:
+            _set_color_output(swap, color_output)
         for key, value in (overrides or {}).items():
-            owner, label = _settings_owner(timeline, project, key)
-            previous = owner.GetSetting(key)
-            if str(previous) == str(value):
-                log.info(f"{label} setting '{key}' already {value!r}.")
-                continue
-            if owner.SetSetting(key, str(value)):
-                restore.append((owner, label, key, previous))
-                log.info(
-                    f"{label} setting override: {key} = {value!r}"
-                    f" (was {previous!r})"
-                )
-            else:
+            if not swap.set(key, value):
                 log.warning(
-                    f"{label} setting override '{key}' = {value!r} was"
-                    " refused by Resolve (unknown key or invalid value),"
-                    " skipped."
+                    f"Setting override '{key}' = {value!r} was refused by"
+                    " Resolve (unknown key or invalid value), skipped."
                 )
         yield
     finally:
-        for owner, label, key, previous in reversed(restore):
-            if owner.SetSetting(key, str(previous)):
-                log.info(f"Restored {label} setting {key} = {previous!r}")
-            else:
-                log.error(
-                    f"Failed to restore {label} setting {key} to"
-                    f" {previous!r}, please reset it manually."
-                )
+        swap.put_back()
 
 
 def add_timeline_to_render(

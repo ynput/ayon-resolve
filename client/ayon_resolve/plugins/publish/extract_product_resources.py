@@ -21,6 +21,7 @@ from ayon_resolve.api.lib import (
     maintain_page_by_name,
 )
 from ayon_resolve.api.rendering import (
+    get_render_overrides,
     maintain_settings,
     modify_preset_file,
     render_clip_to_intermediate_file,
@@ -202,6 +203,7 @@ class ExtractProductResources(
         """Flatten the nested preset structure into a render-ready dict."""
         preset_type = preset["output_defs"]["preset_type"]
         fmt = preset["output_defs"][preset_type]
+        overrides = preset["output_defs"].get("render_overrides") or {}
 
         normalized = {
             "name":        preset["shared"]["repre_name"],
@@ -214,12 +216,15 @@ class ExtractProductResources(
             "export_otio": preset["output_defs"].get("export_otio"),
             "otio_rootless": preset["output_defs"].get("otio_rootless"),
             "colorspace": preset["shared"].get("colorspace"),
-            "render_settings": self._parse_json_overrides(
-                preset["output_defs"].get("render_settings"),
-                "render_settings",
+            # explicit overrides, for built-in and custom presets
+            "color_output": overrides.get("color_output", "preset"),
+            "render_settings": get_render_overrides(
+                overrides.get("color_output"),
+                overrides.get("disable_data_burn_in", False),
             ),
+            # JSON overrides, only for custom presets
             "settings_overrides": self._parse_json_overrides(
-                preset["output_defs"].get("settings_overrides"),
+                fmt.get("settings_overrides"),
                 "settings_overrides",
             ),
         }
@@ -339,7 +344,9 @@ class ExtractProductResources(
                 timeline.ClearMarkInOut()
             self.log.info(f"Rendering timeline: {timeline.GetName()}")
             with maintain_settings(
-                timeline, settings.get("settings_overrides")
+                timeline,
+                settings.get("settings_overrides"),
+                settings.get("color_output"),
             ):
                 rendered = render_timeline_intermediate_file(
                     timeline,
@@ -462,7 +469,9 @@ class ExtractProductResources(
             # the clip renders from the current timeline
             timeline = get_current_resolve_project().GetCurrentTimeline()
             with maintain_settings(
-                timeline, settings.get("settings_overrides")
+                timeline,
+                settings.get("settings_overrides"),
+                settings.get("color_output"),
             ):
                 rendered = render_clip_to_intermediate_file(
                     timeline_item,

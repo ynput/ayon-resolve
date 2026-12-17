@@ -78,7 +78,8 @@ class ExtractProductResources(
             preset_path = Path(self.resolve_preset_path(settings["preset_path"]))
             product_base_type = instance.data["productBaseType"]
 
-            self._warn_missing_colorspace(settings)
+            if product_base_type in ("editorial_pkg", "plate"):
+                self._warn_missing_colorspace(settings)
             try:
                 if product_base_type == "editorial_pkg":
                     self._process_editorial_pkg(

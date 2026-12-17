@@ -3,8 +3,9 @@
 The timeline renders through the bundled QuickTime H.264 preset, the way
 the editorial package does, and 'ffprobe' reads the colour tags Resolve
 wrote. The pixels of a render with an override are compared with a render
-where the same output is set in the project by hand: they must be equal. The project is ACEScct with the output transform 'sRGB Piecewise':
-the preset tags such a render as Rec.709, which is the reported problem.
+where the same output is set in the project by hand: they must be equal.
+The project is ACEScct with the output transform 'sRGB Piecewise': the
+preset tags such a render as Rec.709, which is the reported problem.
 Every override must leave the project and timeline settings as they were.
 """
 import hashlib
@@ -266,7 +267,8 @@ def test_davinci_color_managed_pixels_match_the_output_set_by_hand(
 
     with rendering.maintain_settings(current, None, "srgb"):
         override = _render(rendering, current, tmp_path / "override")
-    assert resolve_project.GetSetting("colorSpaceOutput") == "Rec.709 Gamma 2.4"
+    output = resolve_project.GetSetting("colorSpaceOutput")
+    assert output == "Rec.709 Gamma 2.4"
 
     assert resolve_project.SetSetting("colorSpaceOutput", "sRGB")
     by_hand = _render(rendering, current, tmp_path / "by_hand")

@@ -71,9 +71,6 @@ class LoadClip(plugin.ResolveLoadPlugin):
             )
         ]
 
-    def find_items(self, unique_ids):
-        return lib.get_timeline_items_by_id(unique_ids)
-
     def load_batch(self, items: list[LoadItem]) -> list[LoadItemResult]:
         results: list[Optional[LoadItemResult]] = [None] * len(items)
 

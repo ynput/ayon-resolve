@@ -468,7 +468,9 @@ def test_load_clip_update_remove(kind, host, load_context, entities,
         context.representation_id for context in updates
     )
     from ayon_resolve.api import lib
-    assert lib.get_media_pool_items_by_id(previous_media) == {}
+    assert not {
+        item.GetUniqueId() for item in lib.iter_all_media_pool_clips()
+    } & set(previous_media)
     for item in timeline_items(timeline):
         assert item.GetClipColor() == "Olive"
         assert "_v002" in item.GetMediaPoolItem().GetClipProperty("File Name")

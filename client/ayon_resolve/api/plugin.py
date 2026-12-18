@@ -59,34 +59,12 @@ class ResolveLoadPlugin(LoadPlugin):
             self.get_anatomy(context.project_name),
         )
 
-    def find_items(self, unique_ids: set[str]) -> dict[str, Any]:
-        """Find Resolve objects of containers by their unique id.
-
-        Args:
-            unique_ids (set[str]): Scene identifiers of containers.
-
-        Returns:
-            dict[str, Any]: Found objects by unique id.
-        """
-        return lib.get_media_pool_items_by_id(unique_ids)
-
-    def get_items(self, containers: list[ContainerItem]) -> list[Any]:
-        """Resolve object of each container, None when it was not found."""
-        missing = {
-            container.scene_identifier
-            for container in containers
-            if container.transient_data.get("item") is None
-        }
-        found = self.find_items(missing) if missing else {}
-        output = []
-        for container in containers:
-            item = container.transient_data.get("item")
-            if item is None:
-                item = found.get(container.scene_identifier)
-                if item is not None:
-                    container.transient_data["item"] = item
-            output.append(item)
-        return output
+    @staticmethod
+    def get_items(containers: list[ContainerItem]) -> list[Any]:
+        """Resolve object of each container, None when it has none."""
+        return [
+            container.transient_data.get("item") for container in containers
+        ]
 
     def collect_containers(self) -> list[ContainerItem]:
         """Containers of this plugin, 'ls' runs once for all plugins."""

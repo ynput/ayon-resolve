@@ -1324,56 +1324,6 @@ def iter_all_media_pool_clips(root=None):
         queue.extend(folder.GetSubFolderList())
 
 
-def get_media_pool_items_by_id(unique_ids, root=None) -> dict:
-    """Return media pool items by their unique id, in one media pool scan.
-
-    Args:
-        unique_ids (Iterable[str]): Unique ids of the media pool items.
-        root (Optional[resolve.Folder]): Folder to search, recursively.
-            Defaults to the media pool root folder.
-
-    Returns:
-        dict[str, resolve.MediaPoolItem]: Found items by unique id.
-    """
-    unique_ids = set(unique_ids)
-    found = {}
-    if not unique_ids:
-        return found
-    for clip in iter_all_media_pool_clips(root=root):
-        unique_id = clip.GetUniqueId()
-        if unique_id in unique_ids:
-            found[unique_id] = clip
-            if len(found) == len(unique_ids):
-                break
-    return found
-
-
-def get_timeline_items_by_id(unique_ids, timeline=None) -> dict:
-    """Return video timeline items by their unique id.
-
-    Args:
-        unique_ids (Iterable[str]): Unique ids of the timeline items.
-        timeline (Optional[resolve.Timeline]): Timeline to search.
-            Defaults to the current timeline.
-
-    Returns:
-        dict[str, resolve.TimelineItem]: Found items by unique id.
-    """
-    unique_ids = set(unique_ids)
-    found = {}
-    timeline = timeline or get_current_timeline()
-    if not unique_ids or not timeline:
-        return found
-    for track_index in range(1, int(timeline.GetTrackCount("video")) + 1):
-        for item in timeline.GetItemListInTrack("video", track_index) or []:
-            unique_id = item.GetUniqueId()
-            if unique_id in unique_ids:
-                found[unique_id] = item
-                if len(found) == len(unique_ids):
-                    return found
-    return found
-
-
 def _get_import_key(file_info: dict) -> str:
     """Return the 'File Path' Resolve gives the imported media of input.
 

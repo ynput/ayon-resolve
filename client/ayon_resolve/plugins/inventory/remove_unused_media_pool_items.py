@@ -4,8 +4,6 @@ from ayon_core.pipeline import (
 )
 from ayon_core.pipeline.load import LoadContext
 
-from ayon_resolve.api import lib
-
 
 class RemoveUnusedMedia(InventoryAction):
 
@@ -20,25 +18,15 @@ class RemoveUnusedMedia(InventoryAction):
 
     def process(self, containers):
         load_context = LoadContext(registered_host())
-        items = [
-            load_context.container_from_host_record(container)
-            for container in containers
-        ]
-        items = [item for item in items if item is not None]
-        media_pool_items = lib.get_media_pool_items_by_id(
-            item.scene_identifier for item in items
-        )
+        listed = load_context.get_containers()
         unused = []
-        for item in items:
-            media_pool_item = media_pool_items.get(item.scene_identifier)
-            if media_pool_item is None:
-                continue
+        for container in containers:
+            media_pool_item = container["_item"]
             usage = int(media_pool_item.GetClipProperty("Usage"))
             name = media_pool_item.GetName()
             if usage == 0:
                 print(f"Removing {name}")
-                item.transient_data["item"] = media_pool_item
-                unused.append(item)
+                unused.append(listed[media_pool_item.GetUniqueId()])
             else:
                 print(f"Keeping {name} with usage: {usage}")
 

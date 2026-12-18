@@ -230,11 +230,9 @@ def containerise(timeline_item,
 def ls():
     """List containers of the media pool and the current timeline.
 
-    Containers are plain data, 'scene_identifier' is the unique id of the
-    media pool item or timeline item.
-
     Yields:
-        dict: Container data.
+        dict: Container data, with the Resolve object as '_item' (media
+            pool) or '_timeline_item' (timeline).
     """
 
     # Media Pool instances from Load Media loader
@@ -295,7 +293,7 @@ def parse_media_pool_container(media_pool_item):
     container["objectName"] = media_pool_item.GetName()
     container["namespace"] = media_pool_item.GetName()
     container["name"] = unique_id
-    container["scene_identifier"] = unique_id
+    container["_item"] = media_pool_item
     return container
 
 
@@ -307,8 +305,7 @@ def parse_container(timeline_item, validate=True):
         validate (bool)[optional]: validating with container schema
 
     Returns:
-        dict: The container schema data for input containerized track item,
-            'scene_identifier' is the unique id of the timeline item.
+        dict: The container schema data for input containerized track item.
 
     """
     # convert tag metadata to normal keys names
@@ -329,7 +326,10 @@ def parse_container(timeline_item, validate=True):
 
     container = {key: data[key] for key in required}
     container["objectName"] = timeline_item.GetName()
-    container["scene_identifier"] = timeline_item.GetUniqueId()
+
+    # Store reference to the node object
+    container["_timeline_item"] = timeline_item
+
     return container
 
 

@@ -251,8 +251,9 @@ class LoadClip(plugin.ResolveLoadPlugin):
                     timeline_item, context, latest_version_ids
                 )
 
+                record = container.transient_data["host_record"]
                 data_imprint = self.get_tag_data(
-                    context, container["name"], container["namespace"]
+                    context, record["name"], record["namespace"]
                 )
                 update_container(timeline_item, data_imprint)
                 results[index] = LoadItemResult(item, [container])

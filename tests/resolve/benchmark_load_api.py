@@ -221,22 +221,20 @@ def run(mode, plugin_name, repre_ids, project_name):
                 plugin_name, items
             ))
             errors["load"] = [item.error for item in result.errors]
-            records = timed("list", lambda: list(host.get_containers()))
-            loaded = len(records)
 
-            def from_records(records):
-                return [
-                    load_context.container_from_host_record(record)
-                    for record in records
-                ]
+            def list_containers():
+                load_context.reset_containers()
+                return list(load_context.get_containers().values())
 
+            containers = timed("list", list_containers)
+            loaded = len(containers)
             result = timed("update", lambda: load_context.update_containers(
-                from_records(records), -1
+                containers, -1
             ))
             errors["update"] = [item.error for item in result.errors]
-            records = list(host.get_containers())
+            containers = list_containers()
             result = timed("remove", lambda: load_context.remove_containers(
-                from_records(records)
+                containers
             ))
             errors["remove"] = [item.error for item in result.errors]
         left = len(list(host.get_containers()))

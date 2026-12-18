@@ -91,8 +91,7 @@ class LoadEditorialPackage(ResolveLoadPlugin):
         #   to at least set some metadata to those loaded media pool items
         print("Timeline imported: ", timeline)
         return self.container_from_record(
-            parse_media_pool_container(timeline_media_pool_item),
-            timeline_media_pool_item,
+            parse_media_pool_container(timeline_media_pool_item)
         )
 
     def update(
@@ -126,7 +125,7 @@ class LoadEditorialPackage(ResolveLoadPlugin):
         timeline_media_pool_item.SetMetadata(
             constants.AYON_TAG_NAME, json.dumps(clip_data))
 
-        return [self._load(context, container.scene_data)]
+        return [self._load(context, {})]
 
     def _get_container_data(
         self,
@@ -137,9 +136,6 @@ class LoadEditorialPackage(ResolveLoadPlugin):
 
         # add additional metadata from the version to imprint AYON knob
         version_entity = context.version_entity
-
-        for key in ("_item", "name", "scene_identifier"):
-            data.pop(key, None)  # remove unnecessary key from the data if it exists
 
         data = {
             "load": data,

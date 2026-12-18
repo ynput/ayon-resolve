@@ -25,7 +25,7 @@ from ayon_core.pipeline.load import (
 )
 
 from . import lib, constants
-from .pipeline import containerise, parse_container
+from .pipeline import containerise, ls, parse_container
 
 
 SHARED_DATA_KEY = "ayon.resolve.instances"
@@ -35,10 +35,9 @@ class ResolveLoadPlugin(LoadPlugin):
     """Base class for Resolve load plugins.
 
     The 'scene_identifier' of a container is the unique id of its media pool
-        item or timeline item. Plugins keep that Resolve object as 'item' in
-        the container's transient data and find the others in one scan per
-        batch, see 'get_items'. Host records stay plain data: Resolve
-        objects can't be deep copied.
+        item or timeline item, which stays the same between listings.
+        Containers keep that Resolve object as 'item' in their transient
+        data and the record of 'ls' as 'host_record'.
     """
     skip_discovery = True
     settings_category = "resolve"
@@ -89,13 +88,39 @@ class ResolveLoadPlugin(LoadPlugin):
             output.append(item)
         return output
 
-    def container_from_record(
-        self, record: dict[str, Any], item: Any
-    ) -> ContainerItem:
-        """Container of a host record with its Resolve object."""
-        container = self.load_context.container_from_host_record(record)
-        container.transient_data["item"] = item
-        return container
+    def collect_containers(self) -> list[ContainerItem]:
+        """Containers of this plugin, 'ls' runs once for all plugins."""
+        data = self.load_context.collection_shared_data
+        records_by_loader = data.get("resolve_containers")
+        if records_by_loader is None:
+            records_by_loader = collections.defaultdict(list)
+            for record in ls():
+                records_by_loader[record["loader"]].append(record)
+            data["resolve_containers"] = records_by_loader
+        return [
+            self.container_from_record(record)
+            for record in records_by_loader.get(self.identifier, [])
+        ]
+
+    def container_from_record(self, record: dict[str, Any]) -> ContainerItem:
+        """Container of a record of 'ls', with its Resolve object."""
+        if "_item" in record:
+            item = record["_item"]
+        else:
+            item = record["_timeline_item"]
+        return ContainerItem(
+            load_plugin_identifier=self.identifier,
+            scene_identifier=item.GetUniqueId(),
+            project_name=(
+                record.get("project_name")
+                or self.load_context.get_project_name()
+            ),
+            representation_id=record["representation"],
+            label=record["name"],
+            namespace=record["namespace"],
+            version_locked=bool(record.get("version_locked")),
+            transient_data={"host_record": record, "item": item},
+        )
 
     def containerise(
         self,
@@ -114,9 +139,7 @@ class ResolveLoadPlugin(LoadPlugin):
             self.identifier,
             data,
         )
-        return self.container_from_record(
-            parse_container(timeline_item), timeline_item
-        )
+        return self.container_from_record(parse_container(timeline_item))
 
     def get_latest_version_ids(
         self, contexts: list[RepresentationContext]

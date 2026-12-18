@@ -286,7 +286,7 @@ class LoadMedia(ResolveLoadPlugin):
                 and record["representation"] in representation_ids
             ):
                 output[record["representation"]] = (
-                    self.container_from_record(record, clip)
+                    self.container_from_record(record)
                 )
         return output
 
@@ -377,7 +377,7 @@ class LoadMedia(ResolveLoadPlugin):
         media_pool_item.SetMetadata(constants.AYON_TAG_NAME, json.dumps(data))
 
         return self.container_from_record(
-            parse_media_pool_container(media_pool_item), media_pool_item
+            parse_media_pool_container(media_pool_item)
         )
 
     def _add_to_timelines(

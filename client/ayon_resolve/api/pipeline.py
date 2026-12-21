@@ -6,6 +6,7 @@ import json
 import contextlib
 from collections import OrderedDict
 import sys
+import uuid
 
 from pyblish import api as pyblish
 from qtpy import QtWidgets
@@ -40,7 +41,8 @@ from .workio import (
     save_file,
     file_extensions,
     has_unsaved_changes,
-    current_file
+    current_file,
+    handle_project_db_override,
 )
 
 log = Logger.get_logger(__name__)
@@ -55,6 +57,7 @@ INVENTORY_PATH = os.path.join(PLUGINS_DIR, "inventory")
 
 class ResolveHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     name = "resolve"
+    supports_new_workfile = True
     _app = None
 
     def install(self):
@@ -115,6 +118,44 @@ class ResolveHost(HostBase, IWorkfileHost, ILoadHost, IPublishHost):
     def save_workfile(self, filepath=None):
         self._show_ayon_settings_confirmation_windows()
         return save_file(filepath)
+
+    def create_new_workfile(self, new_workfile_context):
+        """Create a new Resolve project, exported on the first save.
+
+        The project is named after the folder and task with a random suffix
+        to be unique in the Project Manager folder. Saving it with the
+        Workfiles tool renames and exports it to the workfile path.
+        """
+        settings = new_workfile_context.project_settings["resolve"]
+        if settings["project_db"]["enabled"]:
+            if not handle_project_db_override(
+                new_workfile_context.project_name, settings["project_db"]
+            ):
+                raise RuntimeError(
+                    "Failed to create Resolve project: invalid project "
+                    "database override."
+                )
+
+        task_entity = new_workfile_context.task_entity
+        resolve_project_name = "{}_{}_{}".format(
+            new_workfile_context.folder_entity["name"],
+            task_entity["name"],
+            uuid.uuid4().hex[:8],
+        )
+        if not lib.get_project_manager().CreateProject(resolve_project_name):
+            raise RuntimeError(
+                f"Failed to create Resolve project '{resolve_project_name}'."
+            )
+
+        if not settings["report_fps_resolution"]:
+            return
+
+        for issue in (
+            lib.set_project_fps(task_entity),
+            lib.set_project_resolution(task_entity),
+        ):
+            if issue:
+                log.warning(issue)
 
     def get_current_workfile(self):
         return current_file()

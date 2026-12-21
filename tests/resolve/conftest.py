@@ -153,6 +153,10 @@ def resolve_project(resolve_session):
     On a Resolve the tests did not start, the project open before is
     saved first and loaded back at the end: the tests create their
     project in the same database and Resolve closes the open one.
+
+    A test that opens another project saves this one first and loads it
+    back. Resolve then gives it a new handle: use the current project,
+    not this one.
     """
     manager = resolve_session.app.GetProjectManager()
 
@@ -194,7 +198,7 @@ def resolve_project(resolve_session):
     assert project, "Resolve could not create project {}".format(name)
     yield project
 
-    manager.CloseProject(project)
+    manager.CloseProject(manager.GetCurrentProject())
     if not manager.DeleteProject(name):
         warnings.warn("Resolve did not delete the test project " + name)
     if previous_name and not unsaved:
@@ -235,7 +239,7 @@ def make_media(tmp_path_factory):
 
 
 @pytest.fixture
-def timeline(resolve_project, make_media):
+def timeline(resolve_session, resolve_project, make_media):
     """A new timeline in the test project, made the current one.
 
     'add_clips(names)' makes one media per name, puts them on track 1
@@ -244,7 +248,8 @@ def timeline(resolve_project, make_media):
     'plate.[1001-1012].png'. 'rename' maps a clip index to a new
     timeline item name, as typed in the Edit page.
     """
-    media_pool = resolve_project.GetMediaPool()
+    project = resolve_session.app.GetProjectManager().GetCurrentProject()
+    media_pool = project.GetMediaPool()
     state = types.SimpleNamespace(timeline=None)
 
     def add_clips(names, rename=None):
@@ -267,7 +272,7 @@ def timeline(resolve_project, make_media):
             timeline_name, clips
         )
         assert state.timeline, "Resolve did not create the timeline"
-        resolve_project.SetCurrentTimeline(state.timeline)
+        project.SetCurrentTimeline(state.timeline)
 
         items = state.timeline.GetItemListInTrack("video", 1)
         for index, new_name in (rename or {}).items():

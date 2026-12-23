@@ -2,7 +2,7 @@
 
 The plugins run through 'LoadContext' as the loader tool and the scene
 inventory do: a batch per plugin, containers rebuilt from the host listing
-for update, switch and remove. Entities are made up and point to copies of
+for update and remove. Entities are made up and point to copies of
 the test media; settings, latest versions and anatomy are stubbed, so no
 server is needed.
 """
@@ -373,8 +373,8 @@ def test_load_media_load_once(host, load_context, entities, resolve_project):
     assert len(list(host.get_containers())) == 1
 
 
-def test_load_media_update_switch_remove(host, load_context, entities,
-                                         resolve_project, media_root):
+def test_load_media_update_remove(host, load_context, entities,
+                                  resolve_project, media_root):
     from ayon_core.pipeline.load import LoadItem
 
     v1 = entities(kind="mov", is_latest=False)
@@ -394,9 +394,7 @@ def test_load_media_update_switch_remove(host, load_context, entities,
     assert item.GetClipColor() == "Olive"
 
     inventory, (container,) = inventory_containers(host)
-    assert_success(inventory.switch_containers(
-        "LoadMedia", [(container, sequence)]
-    ))
+    assert_success(inventory.change_representations([(container, sequence)]))
     (record,) = host.get_containers()
     assert record["representation"] == sequence.representation_id
 
@@ -506,8 +504,8 @@ def test_load_clip_new_timeline(host, load_context, entities,
     assert items[1].GetStart() == items[0].GetEnd()
 
 
-def test_switch_clips_to_media(host, load_context, entities,
-                               resolve_project):
+def test_load_clip_update_to_other_product(host, load_context, entities,
+                                          resolve_project):
     from ayon_core.pipeline.load import LoadItem
 
     assert_success(load_context.load_representations(
@@ -518,19 +516,29 @@ def test_switch_clips_to_media(host, load_context, entities,
         ],
     ))
     targets = [
-        entities(folder="sh010", kind="png", version=2),
-        entities(folder="sh020", kind="png", version=2),
+        entities(folder="sh010", product="plateRef", kind="mov"),
+        entities(folder="sh020", product="plateRef", kind="mov"),
     ]
     inventory, containers = inventory_containers(host, "LoadClip")
-    result = inventory.switch_containers(
-        "LoadMedia", list(zip(containers, targets))
+    assert_success(inventory.change_representations(
+        list(zip(containers, targets))
+    ))
+    records = sorted(
+        host.get_containers(), key=lambda r: r["_timeline_item"].GetStart()
     )
-    assert_success(result)
-    records = list(host.get_containers())
-    assert sorted(r["loader"] for r in records) == ["LoadMedia", "LoadMedia"]
-    assert sorted(r["representation"] for r in records) == sorted(
+    assert [r["representation"] for r in records] == [
         context.representation_id for context in targets
-    )
+    ]
+    assert [r["_timeline_item"].GetUniqueId() for r in records] == [
+        container.scene_identifier for container in sorted(
+            containers,
+            key=lambda c: c.transient_data["item"].GetStart(),
+        )
+    ]
+    assert [
+        r["_timeline_item"].GetMediaPoolItem().GetClipProperty("File Name")
+        for r in records
+    ] == ["sh010_plateRef_v001.mov", "sh020_plateRef_v001.mov"]
 
 
 def test_remove_unused_media_action(host, load_context, entities):

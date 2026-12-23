@@ -17,8 +17,6 @@ from ayon_core.pipeline import (
 )
 from ayon_core.pipeline.load import (
     ContainerItem,
-    LoadItem,
-    LoadItemResult,
     LoadPlugin,
     RepresentationContext,
     get_representation_path_with_anatomy,
@@ -140,75 +138,6 @@ class ResolveLoadPlugin(LoadPlugin):
                 if version
             )
         return output
-
-    def switch_batch(
-        self,
-        items: list[tuple[ContainerItem, RepresentationContext]],
-    ) -> list[LoadItemResult]:
-        """Take over containers of other plugins in one batch.
-
-        They are loaded in one 'load_batch' and then removed in one call,
-            instead of one load and one remove per container. Own
-            containers are switched by the default.
-        """
-        results: list[Optional[LoadItemResult]] = [None] * len(items)
-        own = []
-        others = []
-        for index, (container, _) in enumerate(items):
-            if container.load_plugin_identifier == self.identifier:
-                own.append(index)
-            else:
-                others.append(index)
-        if own:
-            own_results = super().switch_batch([items[i] for i in own])
-            for index, result in zip(own, own_results):
-                results[index] = result
-
-        if others:
-            contexts = [items[index][1] for index in others]
-            defaults = self.get_default_options(contexts)
-            load_results = self.load([
-                LoadItem(
-                    context,
-                    options=dict(defaults),
-                    parent_id=items[index][0].parent_scene_identifier,
-                    replaces=items[index][0],
-                )
-                for index, context in zip(others, contexts)
-            ])
-            loaded = [
-                (index, result)
-                for index, result in zip(others, load_results)
-                if result.success
-            ]
-            remove_result = self.load_context.remove_containers(
-                [items[index][0] for index, _ in loaded]
-            )
-            remove_errors = {
-                index: item_result.error
-                for (index, _), item_result in zip(
-                    loaded, remove_result.items
-                )
-                if not item_result.success
-            }
-            for index, load_result in zip(others, load_results):
-                if not load_result.success:
-                    results[index] = LoadItemResult(
-                        items[index],
-                        error=load_result.error,
-                        traceback=load_result.traceback,
-                    )
-                    continue
-                error = remove_errors.get(index)
-                if error:
-                    error = (
-                        "Loaded the new representation but failed to"
-                        f" remove the old container: {error}"
-                    )
-                results[index] = LoadItemResult(
-                    items[index], load_result.containers, error=error
-                )
-        return results
 
 
 def get_media_file_info(

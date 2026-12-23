@@ -3,7 +3,7 @@ from __future__ import annotations
 import json
 import contextlib
 from collections import defaultdict
-from typing import List, Optional, TypedDict
+from typing import Any, List, Optional, TypedDict
 
 from ayon_core.lib import StringTemplate
 from ayon_core.pipeline.colorspace import get_remapped_colorspace_to_native
@@ -92,31 +92,34 @@ def set_colorspace(media_pool_item,
         return media_pool_item.SetClipProperty("Input Color Space", colorspace)
 
 
-def find_clip_usages(media_pool_items, project=None):
+def find_clip_usages(
+    media_pool_items, project=None, track_types=("video", "audio")
+):
     """Return all Timeline Items in the project using the Media Pool Items.
 
     The timelines are searched once for all media pool items. Each entry is
     a tuple of Timeline and TimelineItem so that it's easy to know which
     Timeline the TimelineItem belongs to.
 
+    All timelines are searched, the "Usage" clip property can count fewer
+    timeline items than use the media pool item.
+
     Arguments:
         media_pool_items (list[MediaPoolItem]): The Media Pool Items to search
             for.
         project (Project): The resolve project the media pool items reside in.
+        track_types (tuple[str, ...]): Types of tracks to search.
 
     Returns:
         dict[str, List[Tuple[Timeline, TimelineItem]]]: Timeline with
             timeline item per unique id of the media pool items.
 
     """
-    usage_left = {}
-    for media_pool_item in media_pool_items:
-        usage = int(media_pool_item.GetClipProperty("Usage"))
-        if usage:
-            usage_left[media_pool_item.GetUniqueId()] = usage
-
+    media_ids = {
+        media_pool_item.GetUniqueId() for media_pool_item in media_pool_items
+    }
     matching_items = defaultdict(list)
-    if not usage_left:
+    if not media_ids:
         return matching_items
 
     if project is None:
@@ -125,8 +128,7 @@ def find_clip_usages(media_pool_items, project=None):
     for timeline_idx in range(project.GetTimelineCount()):
         timeline = project.GetTimelineByIndex(timeline_idx + 1)
 
-        # Consider audio and video tracks
-        for track_type in ["video", "audio"]:
+        for track_type in track_types:
             for track_idx in range(timeline.GetTrackCount(track_type)):
                 timeline_items = timeline.GetItemListInTrack(track_type,
                                                              track_idx + 1)
@@ -136,21 +138,35 @@ def find_clip_usages(media_pool_items, project=None):
                         continue
 
                     unique_id = timeline_item_mpi.GetUniqueId()
-                    if unique_id not in usage_left:
-                        continue
-
-                    matching_items[unique_id].append(
-                        (timeline, timeline_item)
-                    )
-                    usage_left[unique_id] -= 1
-                    if usage_left[unique_id] <= 0:
-                        # If there should be no usage left after this found
-                        # entry we stop looking for this media pool item
-                        del usage_left[unique_id]
-                        if not usage_left:
-                            return matching_items
+                    if unique_id in media_ids:
+                        matching_items[unique_id].append(
+                            (timeline, timeline_item)
+                        )
 
     return matching_items
+
+
+def group_by_timeline(clips):
+    """Timeline items per timeline, Resolve objects are not hashable.
+
+    Arguments:
+        clips (Iterable[Tuple[Timeline, TimelineItem]]): Timeline items
+            with their timeline.
+
+    Returns:
+        List[Tuple[Timeline, List[TimelineItem]]]: Timeline items per
+            timeline.
+    """
+    timelines = {}
+    timeline_items = defaultdict(list)
+    for timeline, timeline_item in clips:
+        timeline_id = timeline.GetUniqueId()
+        timelines[timeline_id] = timeline
+        timeline_items[timeline_id].append(timeline_item)
+    return [
+        (timeline, timeline_items[timeline_id])
+        for timeline_id, timeline in timelines.items()
+    ]
 
 
 class LoadMedia(ResolveLoadPlugin):
@@ -425,6 +441,78 @@ class LoadMedia(ResolveLoadPlugin):
                         ),
                     )
 
+    def _get_uses(
+        self, containers: list[ContainerItem]
+    ) -> dict[str, list[tuple[str, str, dict[str, Any]]]]:
+        """Clips on the video tracks of all timelines that use the media.
+
+        Returns:
+            dict[str, list[tuple[str, str, dict[str, Any]]]]: Id, label and
+                transient data ('item', 'timeline') of each clip, per
+                container id.
+        """
+        usages = find_clip_usages(
+            self.get_items(containers), track_types=("video",)
+        )
+        return {
+            media_id: [
+                (
+                    timeline_item.GetUniqueId(),
+                    f"{timeline.GetName()} @ {timeline_item.GetStart()}",
+                    {"item": timeline_item, "timeline": timeline},
+                )
+                for timeline, timeline_item in usage
+            ]
+            for media_id, usage in usages.items()
+        }
+
+    def _move_clips(
+        self, clips: list[tuple[Any, Any]], context: RepresentationContext
+    ) -> ContainerItem:
+        """Move clips to the media of a representation.
+
+        The media is loaded when the media pool doesn't have it yet.
+
+        Args:
+            clips (list[tuple[Any, Any]]): Timeline items with their
+                timeline.
+            context (RepresentationContext): Representation of the media.
+
+        Returns:
+            ContainerItem: Container of the media the clips use.
+        """
+        result = self.load_context.load_representations(
+            self.identifier,
+            [context],
+            {"load_to_timeline": False, "load_once": True},
+        )
+        if not result.success:
+            raise LoadError(result.errors[0].error)
+        (container,) = result.containers
+        media_pool_item = container.transient_data["item"]
+        for timeline, timeline_items in group_by_timeline(clips):
+            with lib.maintain_current_timeline(timeline):
+                for timeline_item in timeline_items:
+                    lib.move_timeline_item(timeline_item, media_pool_item)
+        return container
+
+    @staticmethod
+    def _delete_clips(clips: list[tuple[Any, Any]]) -> None:
+        """Delete timeline items, one call per timeline.
+
+        Args:
+            clips (list[tuple[Any, Any]]): Timeline items with their
+                timeline.
+        """
+        for timeline, timeline_items in group_by_timeline(clips):
+            # Resolve only deletes clips of the current timeline
+            with lib.maintain_current_timeline(timeline):
+                if not timeline.DeleteClips(timeline_items):
+                    raise LoadError(
+                        "Failed to delete clips of timeline"
+                        f" '{timeline.GetName()}'"
+                    )
+
     def update(self, items):
         containers = [container for container, _ in items]
         media_pool_items = self.get_items(containers)
@@ -510,20 +598,11 @@ class LoadMedia(ResolveLoadPlugin):
         # left in existing timelines. Currently only the media pool item
         # gets removed which fits the Resolve workflow but is confusing
         # artists
-        # Group all timeline items per timeline, so we can delete the clips
-        # in the timeline at once. The Resolve objects are not hashable, so
-        # we need to store them in the dict by id
-        usage_by_timeline = defaultdict(list)
-        timeline_by_id = {}
-        for usage in find_clip_usages(found_items, project).values():
-            for timeline, timeline_item in usage:
-                timeline_id = timeline.GetUniqueId()
-                timeline_by_id[timeline_id] = timeline
-                usage_by_timeline[timeline_id].append(timeline_item)
-
-        for timeline_id, timeline_items in usage_by_timeline.items():
-            timeline = timeline_by_id[timeline_id]
-            timeline.DeleteClips(timeline_items)
+        self._delete_clips([
+            clip
+            for usage in find_clip_usages(found_items, project).values()
+            for clip in usage
+        ])
 
         # Delete the media pool items
         if found_items:

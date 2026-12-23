@@ -989,6 +989,41 @@ def swap_clips(from_clip, to_clip, to_in_frame, to_out_frame):
     return False
 
 
+def move_timeline_item(timeline_item, media_pool_item):
+    """Make a timeline item use another media pool item.
+
+    The item keeps its id, position, trims, transforms, grades, Fusion
+    compositions and markers. Resolve drops its clip color and flags, they
+    are set again. The timeline of the item must be the current timeline.
+
+    Args:
+        timeline_item (resolve.TimelineItem): Clip to move.
+        media_pool_item (resolve.MediaPoolItem): Media for the clip.
+    """
+    if (
+        timeline_item.GetMediaPoolItem().GetUniqueId()
+        == media_pool_item.GetUniqueId()
+    ):
+        return
+    clip_color = timeline_item.GetClipColor()
+    flags = timeline_item.GetFlagList()
+    if not timeline_item.AddTake(
+        media_pool_item,
+        timeline_item.GetSourceStartFrame(),
+        timeline_item.GetSourceEndFrame(),
+    ):
+        raise RuntimeError(
+            f"Failed to add '{media_pool_item.GetName()}' as take of"
+            f" '{timeline_item.GetName()}'"
+        )
+    timeline_item.SelectTakeByIndex(timeline_item.GetTakesCount())
+    timeline_item.FinalizeTake()
+    if clip_color:
+        timeline_item.SetClipColor(clip_color)
+    for flag in flags:
+        timeline_item.AddFlag(flag)
+
+
 def _validate_tc(x):
     # Validate and reformat timecode string
 

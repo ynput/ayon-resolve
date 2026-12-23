@@ -36,7 +36,7 @@ class LoadEditorialPackage(ResolveLoadPlugin):
     order = -10
     icon = {"type": "awesome-font", "name": "ei.align-left", "color": "orange"}
 
-    def load(self, item: LoadItem) -> list[ContainerItem]:
+    def _load_representation(self, item: LoadItem) -> list[ContainerItem]:
         return [self._load(item.context, dict(item.options))]
 
     def _load(self, context: RepresentationContext, data: dict) -> ContainerItem:
@@ -94,7 +94,7 @@ class LoadEditorialPackage(ResolveLoadPlugin):
             parse_media_pool_container(timeline_media_pool_item)
         )
 
-    def update(
+    def _update_container(
         self,
         container: ContainerItem,
         context: RepresentationContext,

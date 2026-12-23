@@ -167,7 +167,7 @@ class ResolveLoadPlugin(LoadPlugin):
         if others:
             contexts = [items[index][1] for index in others]
             defaults = self.get_default_options(contexts)
-            load_results = self.load_batch([
+            load_results = self.load([
                 LoadItem(
                     context,
                     options=dict(defaults),

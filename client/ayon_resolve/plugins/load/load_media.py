@@ -205,7 +205,7 @@ class LoadMedia(ResolveLoadPlugin):
             )
         ]
 
-    def load_batch(self, items: list[LoadItem]) -> list[LoadItemResult]:
+    def load(self, items: list[LoadItem]) -> list[LoadItemResult]:
         results: list[Optional[LoadItemResult]] = [None] * len(items)
         containers: list[Optional[ContainerItem]] = [None] * len(items)
 
@@ -425,7 +425,7 @@ class LoadMedia(ResolveLoadPlugin):
                         ),
                     )
 
-    def update_batch(self, items):
+    def update(self, items):
         containers = [container for container, _ in items]
         media_pool_items = self.get_items(containers)
         latest_version_ids = self.get_latest_version_ids(
@@ -499,7 +499,7 @@ class LoadMedia(ResolveLoadPlugin):
         # Update the clip color
         item.SetClipColor(self.get_item_color(context, latest_version_ids))
 
-    def remove_batch(self, containers):
+    def remove(self, containers):
         # Remove MediaPoolItem entries
         project = lib.get_current_resolve_project()
         media_pool = project.GetMediaPool()

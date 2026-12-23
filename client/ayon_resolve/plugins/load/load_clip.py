@@ -71,7 +71,7 @@ class LoadClip(plugin.ResolveLoadPlugin):
             )
         ]
 
-    def load_batch(self, items: list[LoadItem]) -> list[LoadItemResult]:
+    def load(self, items: list[LoadItem]) -> list[LoadItemResult]:
         results: list[Optional[LoadItemResult]] = [None] * len(items)
 
         # One new timeline for all clips loaded to a new timeline
@@ -200,7 +200,7 @@ class LoadClip(plugin.ResolveLoadPlugin):
                 output[index] = media_pool_item
         return output
 
-    def update_batch(self, items):
+    def update(self, items):
         results: list[Optional[LoadItemResult]] = [None] * len(items)
         containers = [container for container, _ in items]
         timeline_items = self.get_items(containers)
@@ -300,7 +300,7 @@ class LoadClip(plugin.ResolveLoadPlugin):
         else:
             timeline_item.SetClipColor(self.clip_color)
 
-    def remove_batch(self, containers):
+    def remove(self, containers):
         timeline_items = self.get_items(containers)
         found_items = [item for item in timeline_items if item is not None]
         media_pool_items = {}

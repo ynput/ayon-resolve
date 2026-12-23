@@ -12,7 +12,6 @@ from qtpy import QtWidgets
 
 from ayon_core.lib import Logger
 from ayon_core.pipeline import (
-    schema,
     register_creator_plugin_path,
     register_inventory_action_path,
     AYON_CONTAINER_ID,
@@ -302,7 +301,8 @@ def parse_container(timeline_item, validate=True):
 
     Args:
         timeline_item (resolve.TimelineItem): A containerized track item.
-        validate (bool)[optional]: validating with container schema
+        validate (bool)[optional]: Not used. Kept for backwards
+            compatibility.
 
     Returns:
         dict: The container schema data for input containerized track item.
@@ -310,9 +310,6 @@ def parse_container(timeline_item, validate=True):
     """
     # convert tag metadata to normal keys names
     data = lib.get_timeline_item_ayon_tag(timeline_item)
-
-    if validate and data and data.get("schema"):
-        schema.validate(data)
 
     if not isinstance(data, dict):
         return

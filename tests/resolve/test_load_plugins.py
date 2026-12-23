@@ -377,7 +377,7 @@ def test_load_media_load_once(host, load_context, entities, resolve_project):
 
 def test_load_media_update_remove(host, load_context, entities,
                                   resolve_project, media_root):
-    from ayon_core.pipeline.load import LoadItem
+    from ayon_core.pipeline.load import LoadItem, UpdateItem
 
     v1 = entities(kind="mov", is_latest=False)
     v2 = entities(kind="mov", version=2)
@@ -387,7 +387,7 @@ def test_load_media_update_remove(host, load_context, entities,
     ))
 
     inventory, (container,) = inventory_containers(host)
-    assert_success(inventory.change_representations([(container, v2)]))
+    assert_success(inventory.change_representations([UpdateItem(container, v2)]))
     (record,) = host.get_containers()
     assert record["representation"] == v2.representation_id
     assert record["_item"].GetUniqueId() == container.scene_identifier
@@ -396,7 +396,9 @@ def test_load_media_update_remove(host, load_context, entities,
     assert item.GetClipColor() == "Olive"
 
     inventory, (container,) = inventory_containers(host)
-    assert_success(inventory.change_representations([(container, sequence)]))
+    assert_success(inventory.change_representations([
+        UpdateItem(container, sequence)
+    ]))
     (record,) = host.get_containers()
     assert record["representation"] == sequence.representation_id
 
@@ -423,7 +425,7 @@ def test_load_media_update_remove(host, load_context, entities,
 ])
 def test_load_clip_update_remove(kind, host, load_context, entities,
                                  resolve_project):
-    from ayon_core.pipeline.load import LoadItem
+    from ayon_core.pipeline.load import LoadItem, UpdateItem
 
     contexts = [
         entities(folder="sh010", kind=kind, clip_in=0, is_latest=False),
@@ -457,7 +459,7 @@ def test_load_clip_update_remove(kind, host, load_context, entities,
     inventory, containers = inventory_containers(host)
     by_repre = {c.representation_id: c for c in containers}
     assert_success(inventory.change_representations([
-        (by_repre[old.representation_id], new)
+        UpdateItem(by_repre[old.representation_id], new)
         for old, new in zip(contexts, updates)
     ]))
     records = {
@@ -508,7 +510,7 @@ def test_load_clip_new_timeline(host, load_context, entities,
 
 def test_load_clip_update_to_other_product(host, load_context, entities,
                                           resolve_project):
-    from ayon_core.pipeline.load import LoadItem
+    from ayon_core.pipeline.load import LoadItem, UpdateItem
 
     assert_success(load_context.load_representations(
         "LoadClip",
@@ -522,9 +524,10 @@ def test_load_clip_update_to_other_product(host, load_context, entities,
         entities(folder="sh020", product="plateRef", kind="mov"),
     ]
     inventory, containers = inventory_containers(host, "LoadClip")
-    assert_success(inventory.change_representations(
-        list(zip(containers, targets))
-    ))
+    assert_success(inventory.change_representations([
+        UpdateItem(container, target)
+        for container, target in zip(containers, targets)
+    ]))
     records = sorted(
         host.get_containers(), key=lambda r: r["_timeline_item"].GetStart()
     )
@@ -575,7 +578,7 @@ def test_editorial_package_update(host, load_context, entities,
                                   resolve_session, resolve_project,
                                   media_root, make_media):
     """Updating loads the new version as another timeline."""
-    from ayon_core.pipeline.load import LoadItem
+    from ayon_core.pipeline.load import LoadItem, UpdateItem
 
     media_pool = resolve_project.GetMediaPool()
     media_pool.SetCurrentFolder(media_pool.GetRootFolder())
@@ -611,7 +614,9 @@ def test_editorial_package_update(host, load_context, entities,
     inventory, containers = inventory_containers(
         host, "LoadEditorialPackage"
     )
-    result = inventory.change_representations([(containers[0], contexts[1])])
+    result = inventory.change_representations(
+        [UpdateItem(containers[0], contexts[1])]
+    )
     assert_success(result)
     (second,) = result.items[0].containers
     assert second.scene_identifier != first.scene_identifier
@@ -622,3 +627,280 @@ def test_editorial_package_update(host, load_context, entities,
     ]
     assert record["_item"].GetUniqueId() == second.scene_identifier
     assert record["representation"] == contexts[1].representation_id
+
+
+LUT = "Blackmagic Design/Blackmagic 4.6K Film to Extended Video v4.cube"
+
+
+def uses_by_media(load_context):
+    """Clip ids per media container id, listed again."""
+    load_context.reset_containers()
+    return {
+        container.id: {use.id for use in container.load_instances}
+        for container in load_context.get_containers().values()
+        if container.load_plugin_identifier == "LoadMedia"
+    }
+
+
+def change_media(load_context, changes):
+    """Change media containers or some of their clips in one call.
+
+    Args:
+        changes (list[tuple[str, list[str], RepresentationContext]]): Media
+            container id, clip ids (empty for the whole container) and the
+            representation to change to.
+    """
+    from ayon_core.pipeline.load import UpdateItem
+
+    return load_context.change_representations([
+        UpdateItem(load_context.get_container_by_id(media_id), context, ids)
+        for media_id, ids, context in changes
+    ])
+
+
+def remove_media(load_context, removes):
+    """Remove media containers or some of their clips in one call.
+
+    Args:
+        removes (list[tuple[str, list[str]]]): Media container id and clip
+            ids, empty for the whole container.
+    """
+    return load_context.remove_containers(
+        [load_context.get_container_by_id(media_id) for media_id, _ in removes],
+        [ids for _, ids in removes],
+    )
+
+
+def all_clips(resolve_project):
+    """Clips on the video tracks of all timelines by id."""
+    return {
+        item.GetUniqueId(): item
+        for index in range(1, resolve_project.GetTimelineCount() + 1)
+        for item in timeline_items(resolve_project.GetTimelineByIndex(index))
+    }
+
+
+def clip_state(timeline_item):
+    """What moving a clip to other media must keep."""
+    return {
+        "start": timeline_item.GetStart(),
+        "duration": timeline_item.GetDuration(),
+        "source": (
+            timeline_item.GetSourceStartFrame(),
+            timeline_item.GetSourceEndFrame(),
+        ),
+        "zoom": timeline_item.GetProperty("ZoomX"),
+        "lut": timeline_item.GetNodeGraph().GetLUT(1),
+    }
+
+
+def media_file(timeline_item):
+    return timeline_item.GetMediaPoolItem().GetClipProperty("File Name")
+
+
+@pytest.fixture
+def used_media(host, load_context, entities, resolve_project):
+    """Media of v1 used by 12 trimmed, zoomed and graded clips.
+
+    Six clips on the current timeline and six on a second one.
+
+    Returns:
+        tuple[str, dict[str, dict]]: Id of the media container and the
+            state of each clip by id.
+    """
+    from ayon_core.pipeline.load import LoadItem
+
+    v1 = entities(kind="mov", is_latest=False)
+    result = load_context.load_representations(
+        "LoadMedia", [LoadItem(v1, {"load_to_timeline": False})]
+    )
+    assert_success(result)
+    (media,) = result.containers
+
+    media_pool = resolve_project.GetMediaPool()
+    current = resolve_project.GetCurrentTimeline()
+    second = media_pool.CreateEmptyTimeline(f"tl_uses_{uuid.uuid4().hex[:8]}")
+    clips = []
+    for timeline in (current, second):
+        assert resolve_project.SetCurrentTimeline(timeline)
+        clips += media_pool.AppendToTimeline([
+            {
+                "mediaPoolItem": media.transient_data["item"],
+                "startFrame": 3,
+                "endFrame": 15,
+            }
+            for _ in range(6)
+        ])
+    assert resolve_project.SetCurrentTimeline(current)
+    for clip in clips:
+        clip.SetProperty("ZoomX", 1.5)
+        clip.GetNodeGraph().SetLUT(1, LUT)
+    return media.id, {clip.GetUniqueId(): clip_state(clip) for clip in clips}
+
+
+def assert_clips_kept(resolve_project, states):
+    clips = all_clips(resolve_project)
+    assert {
+        clip_id: clip_state(clips[clip_id]) for clip_id in states
+    } == states
+
+
+def media_files(resolve_project, clip_ids):
+    clips = all_clips(resolve_project)
+    return {media_file(clips[clip_id]) for clip_id in clip_ids}
+
+
+def test_uses_listed_under_media(load_context, used_media):
+    media_id, states = used_media
+
+    assert uses_by_media(load_context) == {media_id: set(states)}
+    # Ids stay the same in a new listing
+    assert uses_by_media(load_context) == {media_id: set(states)}
+
+
+def test_update_media_moves_all_uses(load_context, entities, used_media,
+                                     resolve_project):
+    media_id, states = used_media
+    v2 = entities(kind="mov", version=2)
+
+    assert_success(change_media(load_context, [(media_id, [], v2)]))
+
+    assert uses_by_media(load_context) == {media_id: set(states)}
+    assert_clips_kept(resolve_project, states)
+    assert media_files(resolve_project, states) == {
+        "sh010_plateMain_v002.mov"
+    }
+
+
+def test_update_all_containers(load_context, entities, used_media,
+                               resolve_project):
+    """Every listed container to v2, as 'update all' does."""
+    media_id, states = used_media
+    v2 = entities(kind="mov", version=2)
+    load_context.reset_containers()
+
+    assert_success(change_media(load_context, [
+        (container_id, [], v2)
+        for container_id in load_context.get_containers()
+    ]))
+
+    assert uses_by_media(load_context) == {media_id: set(states)}
+    assert_clips_kept(resolve_project, states)
+    assert media_files(resolve_project, states) == {
+        "sh010_plateMain_v002.mov"
+    }
+
+
+def test_update_uses_moves_them_to_one_media(load_context, entities,
+                                             used_media, resolve_project):
+    media_id, states = used_media
+    v2 = entities(kind="mov", version=2)
+    first, second, third, fourth, *rest = sorted(states)
+
+    assert_success(
+        change_media(load_context, [(media_id, [first, second, third], v2)])
+    )
+
+    uses = uses_by_media(load_context)
+    (new_media_id,) = set(uses) - {media_id}
+    assert uses == {
+        media_id: {fourth, *rest}, new_media_id: {first, second, third}
+    }
+    assert_clips_kept(resolve_project, states)
+    assert media_files(resolve_project, [first, second, third]) == {
+        "sh010_plateMain_v002.mov"
+    }
+    assert media_files(resolve_project, [fourth, *rest]) == {
+        "sh010_plateMain_v001.mov"
+    }
+
+    # The media of v2 is re-used
+    assert_success(change_media(load_context, [(media_id, [fourth], v2)]))
+    assert uses_by_media(load_context) == {
+        media_id: set(rest), new_media_id: {first, second, third, fourth}
+    }
+
+
+def test_update_last_use_keeps_media(load_context, entities, used_media):
+    media_id, states = used_media
+    v2 = entities(kind="mov", version=2)
+
+    assert_success(change_media(load_context, [(media_id, list(states), v2)]))
+
+    uses = uses_by_media(load_context)
+    (new_media_id,) = set(uses) - {media_id}
+    assert uses == {media_id: set(), new_media_id: set(states)}
+    media = load_context.get_container_by_id(media_id).transient_data["item"]
+    assert media.GetClipProperty("Usage") == "0"
+
+
+def test_update_media_and_one_use(load_context, entities, used_media,
+                                  resolve_project):
+    media_id, states = used_media
+    v2 = entities(kind="mov", version=2)
+    v3 = entities(kind="mov", version=3)
+    first, *rest = sorted(states)
+
+    assert_success(change_media(load_context, [
+        (media_id, [], v2), (media_id, [first], v3)
+    ]))
+
+    uses = uses_by_media(load_context)
+    (new_media_id,) = set(uses) - {media_id}
+    assert uses == {media_id: set(rest), new_media_id: {first}}
+    assert_clips_kept(resolve_project, states)
+    assert media_files(resolve_project, [first]) == {
+        "sh010_plateMain_v003.mov"
+    }
+    assert media_files(resolve_project, rest) == {"sh010_plateMain_v002.mov"}
+
+
+def test_remove_uses(load_context, used_media, resolve_project):
+    media_id, states = used_media
+    first, second, *rest = sorted(states)
+
+    assert_success(remove_media(load_context, [(media_id, [first])]))
+    assert uses_by_media(load_context) == {media_id: {second, *rest}}
+    assert first not in all_clips(resolve_project)
+
+    # A clip and its media in one call
+    assert_success(remove_media(load_context, [
+        (media_id, [second]), (media_id, []),
+    ]))
+    assert uses_by_media(load_context) == {}
+    assert not set(states) & set(all_clips(resolve_project))
+
+
+def test_remove_media_with_uses(load_context, used_media, resolve_project):
+    media_id, states = used_media
+
+    assert_success(remove_media(load_context, [(media_id, [])]))
+
+    assert uses_by_media(load_context) == {}
+    assert not set(states) & set(all_clips(resolve_project))
+
+
+def test_hand_made_uses_are_listed(load_context, entities, used_media,
+                                   resolve_project):
+    media_id, states = used_media
+    v2 = entities(kind="mov", version=2)
+    media = load_context.get_container_by_id(media_id).transient_data["item"]
+    media_pool = resolve_project.GetMediaPool()
+    # As dragged from the media pool, and a duplicated timeline
+    (dragged,) = media_pool.AppendToTimeline([media])
+    timeline = resolve_project.GetCurrentTimeline()
+    assert timeline.DuplicateTimeline(f"{timeline.GetName()}_copy")
+    copies = set(all_clips(resolve_project)) - set(states) - {
+        dragged.GetUniqueId()
+    }
+    assert len(copies) == 7
+
+    assert uses_by_media(load_context) == {
+        media_id: {*states, dragged.GetUniqueId(), *copies}
+    }
+
+    copy_id = sorted(copies)[0]
+    assert_success(change_media(load_context, [(media_id, [copy_id], v2)]))
+    uses = uses_by_media(load_context)
+    (new_media_id,) = set(uses) - {media_id}
+    assert uses[new_media_id] == {copy_id}

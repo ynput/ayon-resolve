@@ -10,9 +10,12 @@ from ayon_core.pipeline.colorspace import get_remapped_colorspace_to_native
 from ayon_core.pipeline.load import (
     ContainerItem,
     LoadError,
+    LoadInstance,
     LoadItem,
     LoadItemResult,
+    RemoveItem,
     RepresentationContext,
+    UpdateItem,
 )
 from ayon_core.lib.transcoding import (
     VIDEO_EXTENSIONS,
@@ -513,29 +516,57 @@ class LoadMedia(ResolveLoadPlugin):
                         f" '{timeline.GetName()}'"
                     )
 
-    def update(self, items):
-        containers = [container for container, _ in items]
-        media_pool_items = self.get_items(containers)
+    def collect_containers(self) -> list[ContainerItem]:
+        containers = super().collect_containers()
+        uses = self._get_uses(containers)
+        return [
+            self.container_from_record(
+                container.transient_data["host_record"],
+                [LoadInstance(*use) for use in uses.get(container.id, [])],
+            )
+            for container in containers
+        ]
+
+    def update(self, items: list[UpdateItem]) -> list[LoadItemResult]:
+        media_pool_items = self.get_items([item.container for item in items])
         latest_version_ids = self.get_latest_version_ids(
-            [context for _, context in items]
+            [item.context for item in items]
         )
         results = []
         for item, media_pool_item in zip(items, media_pool_items):
-            container, context = item
+            container = item.container
             try:
+                if item.load_instance_ids:
+                    results.append(LoadItemResult(
+                        item,
+                        self._update_load_instances(
+                            container, item.context, item.load_instance_ids
+                        ),
+                    ))
+                    continue
                 if media_pool_item is None:
                     raise LoadError(
                         "Media pool item of container"
                         f" '{container.label}' was not found"
                     )
                 self._update_item(
-                    media_pool_item, context, latest_version_ids
+                    media_pool_item, item.context, latest_version_ids
                 )
                 results.append(LoadItemResult(item, [container]))
             except Exception as exc:
                 self.log.warning("Update failed", exc_info=True)
                 results.append(LoadItemResult.from_exception(item, exc))
         return results
+
+    def _update_load_instances(
+        self,
+        container: ContainerItem,
+        context: RepresentationContext,
+        load_instance_ids: list[str],
+    ) -> list[ContainerItem]:
+        return [self._move_clips(
+            self._get_clips(container, load_instance_ids), context
+        )]
 
     def _update_item(
         self,
@@ -587,11 +618,28 @@ class LoadMedia(ResolveLoadPlugin):
         # Update the clip color
         item.SetClipColor(self.get_item_color(context, latest_version_ids))
 
-    def remove(self, containers):
+    def remove(self, items: list[RemoveItem]) -> list[LoadItemResult]:
+        # Clips first, a removed media pool item takes its clips with it
+        results: list[Optional[LoadItemResult]] = [None] * len(items)
+        for index, item in enumerate(items):
+            if item.load_instance_ids:
+                try:
+                    self._remove_load_instances(
+                        item.container, item.load_instance_ids
+                    )
+                    results[index] = LoadItemResult(item)
+                except Exception as exc:
+                    results[index] = LoadItemResult.from_exception(item, exc)
+        indexes = [
+            index for index, result in enumerate(results) if result is None
+        ]
+
         # Remove MediaPoolItem entries
         project = lib.get_current_resolve_project()
         media_pool = project.GetMediaPool()
-        media_pool_items = self.get_items(containers)
+        media_pool_items = self.get_items(
+            [items[index].container for index in indexes]
+        )
         found_items = [item for item in media_pool_items if item is not None]
 
         # Delete any usages of the media pool item so there's no trail
@@ -608,19 +656,38 @@ class LoadMedia(ResolveLoadPlugin):
         if found_items:
             media_pool.DeleteClips(found_items)
 
-        results = []
-        for container, item in zip(containers, media_pool_items):
-            if item is None:
-                results.append(LoadItemResult(
-                    container,
+        for index, media_pool_item in zip(indexes, media_pool_items):
+            item = items[index]
+            if media_pool_item is None:
+                results[index] = LoadItemResult(
+                    item,
                     error=(
                         "Media pool item of container"
-                        f" '{container.label}' was not found"
+                        f" '{item.container.label}' was not found"
                     ),
-                ))
+                )
             else:
-                results.append(LoadItemResult(container))
+                results[index] = LoadItemResult(item)
         return results
+
+    def _remove_load_instances(
+        self, container: ContainerItem, load_instance_ids: list[str]
+    ) -> None:
+        self._delete_clips(self._get_clips(container, load_instance_ids))
+
+    @staticmethod
+    def _get_clips(
+        container: ContainerItem, load_instance_ids: list[str]
+    ) -> list[tuple[Any, Any]]:
+        """Timeline and timeline item of load instances."""
+        return [
+            (
+                load_instance.transient_data["timeline"],
+                load_instance.transient_data["item"],
+            )
+            for load_instance in container.load_instances
+            if load_instance.id in load_instance_ids
+        ]
 
     def _get_container_data(self, context: RepresentationContext) -> dict:
         """Return metadata related to the representation and version."""

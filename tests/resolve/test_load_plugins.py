@@ -335,16 +335,18 @@ def test_load_media_batch(host, load_context, entities, resolve_project):
     assert used == [c.scene_identifier for c in containers]
 
     # Identifiers stay the same between listings, the 'ls' record is kept
-    #   for inventory actions
+    #   for inventory actions, the inventory shows the media name
     _, listed = inventory_containers(host)
     _, listed_again = inventory_containers(host)
     assert [c.id for c in listed] == [c.id for c in listed_again]
-    assert sorted(
-        c.transient_data["host_record"]["objectName"] for c in listed
-    ) == [
+    media_names = [
         "sh010_plateMain_v001.mov",
         "sh020_plateMain_v001.[{}-{}].png".format(FIRST_FRAME, LAST_FRAME),
     ]
+    assert sorted(
+        c.transient_data["host_record"]["objectName"] for c in listed
+    ) == media_names
+    assert sorted(c.label for c in listed) == media_names
     load_context.reset_containers()
     assert set(load_context.get_containers()) == {
         c.scene_identifier for c in containers
@@ -539,6 +541,11 @@ def test_load_clip_update_to_other_product(host, load_context, entities,
         r["_timeline_item"].GetMediaPoolItem().GetClipProperty("File Name")
         for r in records
     ] == ["sh010_plateRef_v001.mov", "sh020_plateRef_v001.mov"]
+    # The inventory shows the clip names of the new media
+    _, listed = inventory_containers(host)
+    assert sorted(c.label for c in listed) == sorted(
+        r["_timeline_item"].GetName() for r in records
+    )
 
 
 def test_remove_unused_media_action(host, load_context, entities):

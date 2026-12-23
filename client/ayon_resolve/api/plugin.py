@@ -17,7 +17,6 @@ from ayon_core.pipeline import (
 )
 from ayon_core.pipeline.load import (
     ContainerItem,
-    LoadInstance,
     LoadPlugin,
     RepresentationContext,
     get_representation_path_with_anatomy,
@@ -79,11 +78,7 @@ class ResolveLoadPlugin(LoadPlugin):
             for record in records_by_loader.get(self.identifier, [])
         ]
 
-    def container_from_record(
-        self,
-        record: dict[str, Any],
-        load_instances: list[LoadInstance] | None = None,
-    ) -> ContainerItem:
+    def container_from_record(self, record: dict[str, Any]) -> ContainerItem:
         """Container of a record of 'ls', with its Resolve object."""
         if "_item" in record:
             item = record["_item"]
@@ -101,7 +96,6 @@ class ResolveLoadPlugin(LoadPlugin):
             namespace=record["namespace"],
             version_locked=bool(record.get("version_locked")),
             transient_data={"host_record": record, "item": item},
-            load_instances=load_instances,
         )
 
     def get_latest_version_ids(

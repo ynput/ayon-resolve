@@ -519,13 +519,11 @@ class LoadMedia(ResolveLoadPlugin):
     def collect_containers(self) -> list[ContainerItem]:
         containers = super().collect_containers()
         uses = self._get_uses(containers)
-        return [
-            self.container_from_record(
-                container.transient_data["host_record"],
-                [LoadInstance(*use) for use in uses.get(container.id, [])],
-            )
-            for container in containers
-        ]
+        for container in containers:
+            container.load_instances = [
+                LoadInstance(*use) for use in uses.get(container.id, [])
+            ]
+        return containers
 
     def update(self, items: list[UpdateItem]) -> list[LoadItemResult]:
         media_pool_items = self.get_items([item.container for item in items])

@@ -5,7 +5,7 @@ import copy
 import re
 import uuid
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import ayon_api
 
@@ -23,7 +23,7 @@ from ayon_core.pipeline.load import (
 )
 
 from . import lib, constants
-from .pipeline import containerise, ls, parse_container
+from .pipeline import ls
 
 
 SHARED_DATA_KEY = "ayon.resolve.instances"
@@ -97,25 +97,6 @@ class ResolveLoadPlugin(LoadPlugin):
             version_locked=bool(record.get("version_locked")),
             transient_data={"host_record": record, "item": item},
         )
-
-    def containerise(
-        self,
-        timeline_item: Any,
-        context: RepresentationContext,
-        name: str,
-        namespace: str,
-        data: Optional[dict[str, Any]] = None,
-    ) -> ContainerItem:
-        """Imprint a timeline item as container of this plugin."""
-        containerise(
-            timeline_item,
-            name,
-            namespace,
-            context.to_legacy_dict(),
-            self.identifier,
-            data,
-        )
-        return self.container_from_record(parse_container(timeline_item))
 
     def get_latest_version_ids(
         self, contexts: list[RepresentationContext]

@@ -287,11 +287,10 @@ def parse_media_pool_container(media_pool_item):
     if not all(key in data for key in required):
         return None
 
-    unique_id = media_pool_item.GetUniqueId()
     container = {key: data[key] for key in required}
     container["objectName"] = media_pool_item.GetName()
     container["namespace"] = media_pool_item.GetName()
-    container["name"] = unique_id
+    container["name"] = media_pool_item.GetUniqueId()
     container["_item"] = media_pool_item
     return container
 
@@ -322,6 +321,7 @@ def parse_container(timeline_item, validate=True):
         return
 
     container = {key: data[key] for key in required}
+
     container["objectName"] = timeline_item.GetName()
 
     # Store reference to the node object

@@ -16,7 +16,11 @@ from ayon_core.pipeline.load import (
 )
 
 from ayon_resolve.api import lib, plugin
-from ayon_resolve.api.pipeline import update_container
+from ayon_resolve.api.pipeline import (
+    containerise,
+    parse_container,
+    update_container,
+)
 
 
 class LoadClip(plugin.ResolveLoadPlugin):
@@ -127,12 +131,16 @@ class LoadClip(plugin.ResolveLoadPlugin):
                 data_imprint = self.get_tag_data(
                     context, context.product_name, namespace
                 )
-                container = self.containerise(
+                containerise(
                     timeline_item,
-                    context,
                     context.product_name,
                     namespace,
+                    context.to_legacy_dict(),
+                    self.identifier,
                     data_imprint,
+                )
+                container = self.container_from_record(
+                    parse_container(timeline_item)
                 )
                 results[index] = LoadItemResult(item, [container])
             except Exception as exc:

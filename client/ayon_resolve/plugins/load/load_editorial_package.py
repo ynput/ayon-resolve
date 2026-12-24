@@ -1,18 +1,26 @@
+from __future__ import annotations
+
 import json
 from pathlib import Path
 import random
 
-from ayon_core.pipeline import (
-    AYON_CONTAINER_ID,
-    load,
-    get_representation_path,
+from ayon_core.pipeline import AYON_CONTAINER_ID
+from ayon_core.pipeline.load import (
+    ContainerItem,
+    LoadError,
+    LoadItem,
+    RepresentationContext,
 )
 
 from ayon_resolve.api import lib, constants
-from ayon_resolve.api.plugin import get_editorial_publish_data
+from ayon_resolve.api.pipeline import parse_media_pool_container
+from ayon_resolve.api.plugin import (
+    ResolveLoadPlugin,
+    get_editorial_publish_data,
+)
 
 
-class LoadEditorialPackage(load.LoaderPlugin):
+class LoadEditorialPackage(ResolveLoadPlugin):
     """Load editorial package to timeline.
 
     Loading timeline from OTIO file included media sources
@@ -20,18 +28,20 @@ class LoadEditorialPackage(load.LoaderPlugin):
     """
 
     product_base_types = {"editorial_pkg"}
-    product_types = product_base_types
 
     representations = {"*"}
     extensions = {"otio"}
 
     label = "Load as Timeline"
     order = -10
-    icon = "ei.align-left"
-    color = "orange"
+    icon = {"type": "awesome-font", "name": "ei.align-left", "color": "orange"}
 
-    def load(self, context, name, namespace, data):
-        files = get_representation_path(context["representation"])
+    def _load_representation(self, item: LoadItem) -> list[ContainerItem]:
+        return [self._load(item.context, dict(item.options))]
+
+    def _load(self, context: RepresentationContext, data: dict) -> ContainerItem:
+        files = self.filepath_from_context(context)
+        name = context.product_name
 
         search_folder_path = Path(files).parent / "resources"
         if not search_folder_path.exists():
@@ -39,10 +49,10 @@ class LoadEditorialPackage(load.LoaderPlugin):
 
         project = lib.get_current_resolve_project()
         media_pool = project.GetMediaPool()
-        folder_path = context["folder"]["path"]
+        folder_path = context.folder_path
 
         # create versioned bin for editorial package
-        version_name = context["version"]["name"]
+        version_name = context.version_entity["name"]
         loaded_bin = lib.create_bin(f"{folder_path}/{name}/{version_name}")
 
         # make timeline unique name based on folder path
@@ -80,12 +90,28 @@ class LoadEditorialPackage(load.LoaderPlugin):
         #   since it is importing sources automatically. But we might need
         #   to at least set some metadata to those loaded media pool items
         print("Timeline imported: ", timeline)
+        return self.container_from_record(
+            parse_media_pool_container(timeline_media_pool_item)
+        )
 
-    def update(self, container, context):
-        """Update the container with the latest version."""
+    def _update_container(
+        self,
+        container: ContainerItem,
+        context: RepresentationContext,
+    ) -> list[ContainerItem]:
+        """Load the new version as another timeline.
+
+        The timeline of the previous version stays, but is not a container
+            anymore. The container of the new timeline replaces it.
+        """
+        (timeline_media_pool_item,) = self.get_items([container])
+        if timeline_media_pool_item is None:
+            raise LoadError(
+                f"Timeline of container '{container.label}'"
+                " was not found in the media pool"
+            )
 
         # Get the latest version of the container data
-        timeline_media_pool_item = container["_item"]
         clip_data = timeline_media_pool_item.GetMetadata(
             constants.AYON_TAG_NAME)
         clip_data = json.loads(clip_data)
@@ -99,25 +125,17 @@ class LoadEditorialPackage(load.LoaderPlugin):
         timeline_media_pool_item.SetMetadata(
             constants.AYON_TAG_NAME, json.dumps(clip_data))
 
-        self.load(
-            context,
-            context["product"]["name"],
-            container["namespace"],
-            container
-        )
+        return [self._load(context, {})]
 
     def _get_container_data(
         self,
-        context: dict,
+        context: RepresentationContext,
         data: dict
     ) -> dict:
         """Return metadata related to the representation and version."""
 
         # add additional metadata from the version to imprint AYON knob
-        version_entity = context["version"]
-
-        for key in ("_item", "name"):
-            data.pop(key, None)  # remove unnecessary key from the data if it exists
+        version_entity = context.version_entity
 
         data = {
             "load": data,
@@ -133,20 +151,20 @@ class LoadEditorialPackage(load.LoaderPlugin):
             {
                 "schema": "ayon:container-3.0",
                 "id": AYON_CONTAINER_ID,
-                "loader": str(self.__class__.__name__),
+                "loader": self.identifier,
                 "author": version_entity["data"]["author"],
-                "representation": context["representation"]["id"],
+                "representation": context.representation_id,
                 "version": version_entity["version"],
             }
         )
 
         # add publish data for streamline publishing
         data["publish"] = get_editorial_publish_data(
-            folder_path=context["folder"]["path"],
-            product_name=context["product"]["name"],
+            folder_path=context.folder_path,
+            product_name=context.product_name,
             version=version_entity["version"],
-            task=context["representation"]["context"].get("task", {}).get(
-                "name"),
+            task=context.representation_entity["context"].get(
+                "task", {}).get("name"),
         )
 
         return data

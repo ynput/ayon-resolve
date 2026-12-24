@@ -1,28 +1,30 @@
-import re
-import copy
+from __future__ import annotations
+
 import json
 import contextlib
-from pathlib import Path
 from collections import defaultdict
-from typing import Union, List, Optional, TypedDict, Tuple
+from typing import List, Optional, TypedDict
 
-from ayon_api import version_is_latest
 from ayon_core.lib import StringTemplate
 from ayon_core.pipeline.colorspace import get_remapped_colorspace_to_native
-from ayon_core.pipeline import (
-    Anatomy,
-    LoaderPlugin,
-    get_representation_path,
-    registered_host
+from ayon_core.pipeline.load import (
+    ContainerItem,
+    LoadError,
+    LoadItem,
+    LoadItemResult,
+    RepresentationContext,
 )
-from ayon_core.pipeline.load import get_representation_path_with_anatomy
 from ayon_core.lib.transcoding import (
     VIDEO_EXTENSIONS,
     IMAGE_EXTENSIONS
 )
 from ayon_core.lib import BoolDef
 from ayon_resolve.api import lib, constants
-from ayon_resolve.api.pipeline import AYON_CONTAINER_ID
+from ayon_resolve.api.pipeline import (
+    AYON_CONTAINER_ID,
+    parse_media_pool_container,
+)
+from ayon_resolve.api.plugin import ResolveLoadPlugin, get_media_file_info
 
 
 RESOLVE_AUDIO_EXTENSIONS = {
@@ -90,30 +92,36 @@ def set_colorspace(media_pool_item,
         return media_pool_item.SetClipProperty("Input Color Space", colorspace)
 
 
-def find_clip_usage(media_pool_item, project=None):
-    """Return all Timeline Items in the project using the Media Pool Item.
+def find_clip_usages(media_pool_items, project=None):
+    """Return all Timeline Items in the project using the Media Pool Items.
 
-    Each entry in the list is a tuple of Timeline and TimelineItem so that
-    it's easy to know which Timeline the TimelineItem belongs to.
+    The timelines are searched once for all media pool items. Each entry is
+    a tuple of Timeline and TimelineItem so that it's easy to know which
+    Timeline the TimelineItem belongs to.
 
     Arguments:
-        media_pool_item (MediaPoolItem): The Media Pool Item to search for.
-        project (Project): The resolve project the media pool item resides in.
+        media_pool_items (list[MediaPoolItem]): The Media Pool Items to search
+            for.
+        project (Project): The resolve project the media pool items reside in.
 
     Returns:
-        List[Tuple[Timeline, TimelineItem]]: A 2-tuple of a timeline with
-            the timeline item.
+        dict[str, List[Tuple[Timeline, TimelineItem]]]: Timeline with
+            timeline item per unique id of the media pool items.
 
     """
-    usage = int(media_pool_item.GetClipProperty("Usage"))
-    if not usage:
-        return []
+    usage_left = {}
+    for media_pool_item in media_pool_items:
+        usage = int(media_pool_item.GetClipProperty("Usage"))
+        if usage:
+            usage_left[media_pool_item.GetUniqueId()] = usage
+
+    matching_items = defaultdict(list)
+    if not usage_left:
+        return matching_items
 
     if project is None:
         project = lib.get_current_resolve_project()
 
-    matching_items = []
-    unique_id = media_pool_item.GetUniqueId()
     for timeline_idx in range(project.GetTimelineCount()):
         timeline = project.GetTimelineByIndex(timeline_idx + 1)
 
@@ -127,26 +135,32 @@ def find_clip_usage(media_pool_item, project=None):
                     if not timeline_item_mpi:
                         continue
 
-                    if timeline_item_mpi.GetUniqueId() == unique_id:
-                        matching_items.append((timeline, timeline_item))
-                        usage -= 1
-                        if usage <= 0:
-                            # If there should be no usage left after this found
-                            # entry we return early
+                    unique_id = timeline_item_mpi.GetUniqueId()
+                    if unique_id not in usage_left:
+                        continue
+
+                    matching_items[unique_id].append(
+                        (timeline, timeline_item)
+                    )
+                    usage_left[unique_id] -= 1
+                    if usage_left[unique_id] <= 0:
+                        # If there should be no usage left after this found
+                        # entry we stop looking for this media pool item
+                        del usage_left[unique_id]
+                        if not usage_left:
                             return matching_items
 
     return matching_items
 
 
-class LoadMedia(LoaderPlugin):
+class LoadMedia(ResolveLoadPlugin):
     """Load product as media pool item."""
 
     product_base_types = {
         "render2d", "source", "plate", "render", "review", "audio", "image"
     }
-    product_types = product_base_types
 
-    representations = ["*"]
+    representations = {"*"}
     extensions = set(
         ext.lstrip(".")
         for ext in (
@@ -156,28 +170,7 @@ class LoadMedia(LoaderPlugin):
 
     label = "Load media"
     order = -20
-    icon = "code-fork"
-    color = "orange"
-
-    options = [
-        BoolDef(
-            "load_to_timeline",
-            label="Load to timeline",
-            default=True,
-            tooltip="Whether on load to automatically add it to the current "
-                    "timeline"
-        ),
-        BoolDef(
-            "load_once",
-            label="Re-use existing",
-            default=True,
-            tooltip="When enabled - if this particular version is already"
-                    "loaded it will not be loaded again but will be re-used."
-        )
-    ]
-
-    # for loader multiselection
-    timeline = None
+    icon = {"type": "awesome-font", "name": "fa.code-fork", "color": "orange"}
 
     # presets
     clip_color_last = "Olive"
@@ -187,107 +180,190 @@ class LoadMedia(LoaderPlugin):
 
     metadata: List[MetadataEntry] = []
 
-    # cached on apply settings
     _host_imageio_settings = None
 
-    @classmethod
-    def apply_settings(cls, project_settings):
-        super(LoadMedia, cls).apply_settings(project_settings)
-        cls._host_imageio_settings = project_settings["resolve"]["imageio"]
+    def apply_settings(self, project_settings):
+        super().apply_settings(project_settings)
+        self._host_imageio_settings = project_settings["resolve"]["imageio"]
 
-    def load(self, context, name, namespace, options):
+    def get_options(self, contexts):
+        return [
+            BoolDef(
+                "load_to_timeline",
+                label="Load to timeline",
+                default=True,
+                tooltip="Whether on load to automatically add it to the"
+                        " current timeline"
+            ),
+            BoolDef(
+                "load_once",
+                label="Re-use existing",
+                default=True,
+                tooltip="When enabled - if this particular version is already"
+                        "loaded it will not be loaded again but will be"
+                        " re-used."
+            )
+        ]
+
+    def load(self, items: list[LoadItem]) -> list[LoadItemResult]:
+        results: list[Optional[LoadItemResult]] = [None] * len(items)
+        containers: list[Optional[ContainerItem]] = [None] * len(items)
 
         # For loading multiselection, we store timeline before first load
         # because the current timeline can change with the imported media.
-        if self.timeline is None:
-            self.timeline = lib.get_current_timeline()
-
-        representation = context["representation"]
-        self._project_name = context["project"]["name"]
+        current_timeline = lib.get_current_timeline()
 
         project = lib.get_current_resolve_project()
         media_pool = project.GetMediaPool()
 
         # Allow to use an existing media pool item and re-use it
-        item = None
-        if options.get("load_once", True):
-            host = registered_host()
-            repre_id = context["representation"]["id"]
-            for container in host.ls():
-                if container["representation"] != repre_id:
+        existing = {}
+        if any(item.options.get("load_once", True) for item in items):
+            existing = self._get_existing_containers({
+                item.context.representation_id for item in items
+            })
+
+        import_indexes = []
+        reused_index = {}
+        imported_index_by_repre_id = {}
+        for index, item in enumerate(items):
+            repre_id = item.context.representation_id
+            if item.options.get("load_once", True):
+                container = existing.get(repre_id)
+                if container is not None:
+                    self.log.info(f"Re-using existing container: {container}")
+                    containers[index] = container
                     continue
-
-                if container["loader"] != self.__class__.__name__:
+                if repre_id in imported_index_by_repre_id:
+                    reused_index[index] = imported_index_by_repre_id[repre_id]
                     continue
+            imported_index_by_repre_id.setdefault(repre_id, index)
+            import_indexes.append(index)
 
-                print(f"Re-using existing container: {container}")
-                item = container["_item"]
+        for index, container in self._import_media(
+            media_pool, items, import_indexes, results
+        ).items():
+            containers[index] = container
+        for index, imported_index in reused_index.items():
+            if containers[imported_index] is None:
+                results[index] = LoadItemResult(
+                    items[index], error=results[imported_index].error
+                )
+            else:
+                containers[index] = containers[imported_index]
 
-        if item is None:
-            item = self._import_media_to_bin(context, media_pool, representation)
         # Always update clip color - even if re-using existing clip
-        color = self.get_item_color(context)
-        item.SetClipColor(color)
-
-        if options.get("load_to_timeline", True):
-            timeline = options.get("timeline", self.timeline)
-            if timeline:
-                # Add media to active timeline
-                lib.create_timeline_item(
-                    media_pool_item=item,
-                    timeline=timeline
+        latest_version_ids = self.get_latest_version_ids([
+            item.context
+            for item, container in zip(items, containers)
+            if container is not None
+        ])
+        for item, container in zip(items, containers):
+            if container is not None:
+                container.transient_data["item"].SetClipColor(
+                    self.get_item_color(item.context, latest_version_ids)
                 )
 
-    def _import_media_to_bin(
-        self, context, media_pool, representation
-    ):
-        """Import media to Resolve Media Pool.
+        self._add_to_timelines(
+            media_pool, items, containers, results, current_timeline
+        )
+
+        for index, (item, container) in enumerate(zip(items, containers)):
+            if results[index] is None:
+                results[index] = LoadItemResult(item, [container])
+        return results
+
+    def _get_existing_containers(
+        self, representation_ids: set[str]
+    ) -> dict[str, ContainerItem]:
+        """Containers of this plugin by representation id."""
+        output = {}
+        for clip in lib.iter_all_media_pool_clips():
+            record = parse_media_pool_container(clip)
+            if (
+                record
+                and record["loader"] == self.identifier
+                and record["representation"] in representation_ids
+            ):
+                output[record["representation"]] = (
+                    self.container_from_record(record)
+                )
+        return output
+
+    def _import_media(
+        self,
+        media_pool,
+        items: list[LoadItem],
+        indexes: list[int],
+        results: list[Optional[LoadItemResult]],
+    ) -> dict[int, ContainerItem]:
+        """Import media to Resolve Media Pool, one call per bin.
 
         Also create a bin if `media_pool_bin_path` is set.
 
-        Args:
-            context (dict): The context dictionary.
-            media_pool (resolve.MediaPool): The Resolve Media Pool.
-            representation (dict): The representation data.
-
         Returns:
-            resolve.MediaPoolItem: The imported media pool item.
+            dict[int, ContainerItem]: Container per index of imported items.
+                Failed items have their result set in 'results'.
         """
-        # Create or set the bin folder, we add it in there
-        # If bin path is not set we just add into the current active bin
-        if self.media_pool_bin_path:
-            media_pool_bin_path = StringTemplate(
-                self.media_pool_bin_path).format_strict(context)
+        file_infos = {}
+        indexes_by_bin = defaultdict(list)
+        for index in indexes:
+            context = items[index].context
+            try:
+                file_infos[index] = get_media_file_info(
+                    context, self.get_anatomy(context.project_name)
+                )
 
-            folder = lib.create_bin(
-                # double slashes will create unconnected folders
-                name=media_pool_bin_path.replace("//", "/"),
-                root=media_pool.GetRootFolder(),
-                set_as_current=False
+                # Create or set the bin folder, we add it in there
+                # If bin path is not set we just add into the current active
+                # bin
+                bin_path = None
+                if self.media_pool_bin_path:
+                    bin_path = StringTemplate(
+                        self.media_pool_bin_path
+                    ).format_strict(context.to_legacy_dict())
+            except Exception as exc:
+                results[index] = LoadItemResult.from_exception(
+                    items[index], exc
+                )
+                continue
+            indexes_by_bin[bin_path].append(index)
+
+        containers = {}
+        for bin_path, bin_indexes in indexes_by_bin.items():
+            if bin_path:
+                folder = lib.create_bin(
+                    # double slashes will create unconnected folders
+                    name=bin_path.replace("//", "/"),
+                    root=media_pool.GetRootFolder(),
+                    set_as_current=False
+                )
+                media_pool.SetCurrentFolder(folder)
+
+            imported = lib.import_media(
+                media_pool, [file_infos[index] for index in bin_indexes]
             )
-            media_pool.SetCurrentFolder(folder)
+            for index, media_pool_item in zip(bin_indexes, imported):
+                item = items[index]
+                try:
+                    if media_pool_item is None:
+                        raise LoadError(
+                            f"Resolve did not import {file_infos[index]}"
+                        )
+                    containers[index] = self._containerise(
+                        media_pool_item, item.context
+                    )
+                except Exception as exc:
+                    results[index] = LoadItemResult.from_exception(item, exc)
+        return containers
 
-        # Import media
-        # Resolve API: ImportMedia function requires a list of dictionaries
-        # with keys "FilePath", "StartIndex" and "EndIndex" for sequences
-        # but only string with absolute path for single files.
-        is_sequence, file_info = self._get_file_info(context)
-        items = (
-            media_pool.ImportMedia([file_info])
-            if is_sequence
-            else media_pool.ImportMedia([file_info["FilePath"]])
+    def _containerise(
+        self, media_pool_item, context: RepresentationContext
+    ) -> ContainerItem:
+        self._set_metadata(media_pool_item, context)
+        self._set_colorspace_from_representation(
+            media_pool_item, context.representation_entity
         )
-        if not items or len(items) != 1:
-            names = [item.GetName() for item in items or []]
-            raise RuntimeError(
-                "Must import only one media item, but Resolve returned"
-                f" {len(names)} for {file_info}: {names}"
-            )
-
-        result = items[0]
-
-        self._set_metadata(result, context)
-        self._set_colorspace_from_representation(result, representation)
 
         data = self._get_container_data(context)
 
@@ -295,19 +371,91 @@ class LoadMedia(LoaderPlugin):
         data.update({
             "schema": "ayon:container-3.0",
             "id": AYON_CONTAINER_ID,
-            "loader": str(self.__class__.__name__),
+            "loader": self.identifier,
         })
 
-        result.SetMetadata(constants.AYON_TAG_NAME, json.dumps(data))
+        media_pool_item.SetMetadata(constants.AYON_TAG_NAME, json.dumps(data))
 
-        return result
+        return self.container_from_record(
+            parse_media_pool_container(media_pool_item)
+        )
 
-    def switch(self, container, context):
-        self.update(container, context)
+    def _add_to_timelines(
+        self,
+        media_pool,
+        items: list[LoadItem],
+        containers: list[Optional[ContainerItem]],
+        results: list[Optional[LoadItemResult]],
+        current_timeline,
+    ) -> None:
+        """Append media to their timeline, one call per timeline."""
+        indexes_by_timeline_id = defaultdict(list)
+        timeline_by_id = {}
+        for index, (item, container) in enumerate(zip(items, containers)):
+            if container is None:
+                continue
+            if not item.options.get("load_to_timeline", True):
+                continue
+            timeline = item.options.get("timeline") or current_timeline
+            if not timeline:
+                continue
+            timeline_id = timeline.GetUniqueId()
+            timeline_by_id[timeline_id] = timeline
+            indexes_by_timeline_id[timeline_id].append(index)
 
-    def update(self, container, context):
+        for timeline_id, indexes in indexes_by_timeline_id.items():
+            timeline = timeline_by_id[timeline_id]
+            # Add media to active timeline
+            with lib.maintain_current_timeline(timeline):
+                timeline_items = media_pool.AppendToTimeline([
+                    {"mediaPoolItem": containers[index].transient_data["item"]}
+                    for index in indexes
+                ]) or []
+            timeline_items += [None] * (len(indexes) - len(timeline_items))
+            for index, timeline_item in zip(indexes, timeline_items):
+                # Adding the item may fail whilst Resolve will still return a
+                # TimelineItem instance - however all `Get*` calls return None
+                if timeline_item is None or timeline_item.GetDuration() is None:
+                    results[index] = LoadItemResult(
+                        items[index],
+                        [containers[index]],
+                        error=(
+                            "Media was imported but not added to timeline"
+                            f" '{timeline.GetName()}'"
+                        ),
+                    )
+
+    def update(self, items):
+        containers = [container for container, _ in items]
+        media_pool_items = self.get_items(containers)
+        latest_version_ids = self.get_latest_version_ids(
+            [context for _, context in items]
+        )
+        results = []
+        for item, media_pool_item in zip(items, media_pool_items):
+            container, context = item
+            try:
+                if media_pool_item is None:
+                    raise LoadError(
+                        "Media pool item of container"
+                        f" '{container.label}' was not found"
+                    )
+                self._update_item(
+                    media_pool_item, context, latest_version_ids
+                )
+                results.append(LoadItemResult(item, [container]))
+            except Exception as exc:
+                self.log.warning("Update failed", exc_info=True)
+                results.append(LoadItemResult.from_exception(item, exc))
+        return results
+
+    def _update_item(
+        self,
+        item,
+        context: RepresentationContext,
+        latest_version_ids: set[str],
+    ) -> None:
         # Update MediaPoolItem filepath and metadata
-        item = container["_item"]
 
         # Get the existing metadata before we update because the
         # metadata gets removed
@@ -318,7 +466,7 @@ class LoadMedia(LoaderPlugin):
         colorspace_before = item.GetClipProperty("Input Color Space")
 
         # Update path
-        path = get_representation_path(context["representation"])
+        path = self.filepath_from_context(context)
         success = item.ReplaceClip(path)
         if not success:
             raise RuntimeError(
@@ -333,7 +481,7 @@ class LoadMedia(LoaderPlugin):
         self._set_metadata(media_pool_item=item, context=context)
         self._set_colorspace_from_representation(
             item,
-            representation=context["representation"]
+            representation=context.representation_entity
         )
 
         # If no specific colorspace is set then we want to preserve the
@@ -349,43 +497,57 @@ class LoadMedia(LoaderPlugin):
                 )
 
         # Update the clip color
-        color = self.get_item_color(context)
-        item.SetClipColor(color)
+        item.SetClipColor(self.get_item_color(context, latest_version_ids))
 
-    def remove(self, container):
-        # Remove MediaPoolItem entry
+    def remove(self, containers):
+        # Remove MediaPoolItem entries
         project = lib.get_current_resolve_project()
         media_pool = project.GetMediaPool()
-        item = container["_item"]
+        media_pool_items = self.get_items(containers)
+        found_items = [item for item in media_pool_items if item is not None]
 
         # Delete any usages of the media pool item so there's no trail
         # left in existing timelines. Currently only the media pool item
         # gets removed which fits the Resolve workflow but is confusing
         # artists
-        usage = find_clip_usage(media_pool_item=item, project=project)
-        if usage:
-            # Group all timeline items per timeline, so we can delete the clips
-            # in the timeline at once. The Resolve objects are not hashable, so
-            # we need to store them in the dict by id
-            usage_by_timeline = defaultdict(list)
-            timeline_by_id = {}
+        # Group all timeline items per timeline, so we can delete the clips
+        # in the timeline at once. The Resolve objects are not hashable, so
+        # we need to store them in the dict by id
+        usage_by_timeline = defaultdict(list)
+        timeline_by_id = {}
+        for usage in find_clip_usages(found_items, project).values():
             for timeline, timeline_item in usage:
                 timeline_id = timeline.GetUniqueId()
                 timeline_by_id[timeline_id] = timeline
-                usage_by_timeline[timeline.GetUniqueId()].append(timeline_item)
+                usage_by_timeline[timeline_id].append(timeline_item)
 
-            for timeline_id, timeline_items in usage_by_timeline.items():
-                timeline = timeline_by_id[timeline_id]
-                timeline.DeleteClips(timeline_items)
+        for timeline_id, timeline_items in usage_by_timeline.items():
+            timeline = timeline_by_id[timeline_id]
+            timeline.DeleteClips(timeline_items)
 
-        # Delete the media pool item
-        media_pool.DeleteClips([item])
+        # Delete the media pool items
+        if found_items:
+            media_pool.DeleteClips(found_items)
 
-    def _get_container_data(self, context: dict) -> dict:
+        results = []
+        for container, item in zip(containers, media_pool_items):
+            if item is None:
+                results.append(LoadItemResult(
+                    container,
+                    error=(
+                        "Media pool item of container"
+                        f" '{container.label}' was not found"
+                    ),
+                ))
+            else:
+                results.append(LoadItemResult(container))
+        return results
+
+    def _get_container_data(self, context: RepresentationContext) -> dict:
         """Return metadata related to the representation and version."""
 
         # add additional metadata from the version to imprint AYON knob
-        version = context["version"]
+        version = context.version_entity
         data = {}
 
         # version.attrib
@@ -404,34 +566,36 @@ class LoadMedia(LoaderPlugin):
 
         # add variables related to version context
         data.update({
-            "representation": context["representation"]["id"],
+            "representation": context.representation_id,
             "version": version["name"],
         })
 
         return data
 
-    @classmethod
-    def get_item_color(cls, context: dict) -> str:
+    def get_item_color(
+        self,
+        context: RepresentationContext,
+        latest_version_ids: set[str],
+    ) -> str:
         """Return item color name.
 
         Coloring depends on whether representation is the latest version.
         """
-        # Compare version with last version
-        # set clip colour
-        if version_is_latest(project_name=context["project"]["name"],
-                             version_id=context["version"]["id"]):
-            return cls.clip_color_last
-        else:
-            return cls.clip_color_old
+        if context.version_entity["id"] in latest_version_ids:
+            return self.clip_color_last
+        return self.clip_color_old
 
-    def _set_metadata(self, media_pool_item, context: dict):
+    def _set_metadata(self, media_pool_item, context: RepresentationContext):
         """Set Media Pool Item Clip Properties"""
 
         # Set more clip metadata based on the loaded clip's context
+        legacy_context = context.to_legacy_dict()
         for meta_item in self.metadata:
             clip_property = meta_item["name"]
             value = meta_item["value"]
-            value_formatted = StringTemplate(value).format_strict(context)
+            value_formatted = StringTemplate(value).format_strict(
+                legacy_context
+            )
             is_set = media_pool_item.SetClipProperty(
                 clip_property,
                 value_formatted
@@ -446,77 +610,6 @@ class LoadMedia(LoaderPlugin):
                         "Failed to set clip property or metadata"
                         f" '{clip_property}': '{value_formatted}'"
                     )
-
-    def _get_file_info(self, context: dict) -> Tuple[bool, Union[str, dict]]:
-        """Return file info for Resolve ImportMedia.
-
-        Args:
-            context (dict): The context dictionary.
-
-        Returns:
-            Tuple[bool, Union[str, dict]]: A tuple of whether the file is a
-                sequence and the file info dictionary.
-        """
-
-        representation = context["representation"]
-        anatomy = Anatomy(self._project_name)
-
-        # Get path to representation with correct frame number
-        repre_path = get_representation_path_with_anatomy(
-            representation, anatomy)
-
-        first_frame = representation["context"].get("frame")
-
-        is_sequence = False
-        # is not sequence
-        if first_frame is None:
-            return (
-                is_sequence, {"FilePath": repre_path}
-            )
-
-        # This is sequence
-        is_sequence = True
-        repre_files = [
-            file["path"].format(root=anatomy.roots)
-            for file in representation["files"]
-        ]
-
-        # Get path with printf-style frame token, e.g. 'file.%06d.exr'.
-        frame_padding = len(first_frame)
-        frame_repre = copy.deepcopy(representation)
-        frame_repre["attrib"]["template"] = re.sub(
-            r"\{frame:[^}]*\}", "{frame}", frame_repre["attrib"]["template"]
-        )
-        frame_repre["context"]["frame"] = f"%0{frame_padding}d"
-        abs_filepath = Path(
-            get_representation_path_with_anatomy(frame_repre, anatomy)
-        )
-
-        # Skip slate frames, they are at the start of the sequence and may
-        #   differ in resolution which makes Resolve split the sequence into
-        #   multiple media items.
-        slate_frames = representation.get("data", {}).get("slateFrames", 0)
-        if slate_frames >= len(repre_files):
-            raise RuntimeError(
-                f"Representation has {slate_frames} slate frame(s) but only"
-                f" {len(repre_files)} file(s). Nothing to import."
-            )
-
-        start_index = int(first_frame) + slate_frames
-        end_index = int(first_frame) + len(repre_files) - 1
-
-        # See Resolve API, to import for example clip "file_[001-100].dpx":
-        # ImportMedia([{"FilePath":"file_%03d.dpx",
-        #               "StartIndex":1,
-        #               "EndIndex":100}])
-        return (
-            is_sequence,
-            {
-                "FilePath": abs_filepath.as_posix(),
-                "StartIndex": start_index,
-                "EndIndex": end_index,
-            }
-        )
 
     def _get_colorspace(self, representation: dict) -> Optional[str]:
         """Return Resolve native colorspace from OCIO colorspace data.

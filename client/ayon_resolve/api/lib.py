@@ -1324,6 +1324,91 @@ def iter_all_media_pool_clips(root=None):
         queue.extend(folder.GetSubFolderList())
 
 
+def _get_import_key(file_info: dict) -> str:
+    """Return the 'File Path' Resolve gives the imported media of input.
+
+    A sequence path has a printf frame token that Resolve shows as the
+    imported frame range, e.g. 'plate.%04d.exr' from 1001 to 1010 is
+    'plate.[1001-1010].exr'.
+    """
+    path = file_info["FilePath"]
+    if "StartIndex" in file_info:
+        def _frame_range(match):
+            padding = int(match.group(1) or 0)
+            return "[{:0{padding}d}-{:0{padding}d}]".format(
+                int(file_info["StartIndex"]),
+                int(file_info["EndIndex"]),
+                padding=padding,
+            )
+        path = re.sub(r"%0?(\d*)d", _frame_range, path)
+    return os.path.normcase(os.path.normpath(path))
+
+
+def import_media(media_pool, file_infos: list) -> list:
+    """Import media into the current media pool folder in few calls.
+
+    Resolve imports movies and image sequences only in separate calls,
+    returns the items in any order and imports a path once per call.
+    Items are matched to the inputs by their file path, an input whose
+    path is in the call already is imported by the next call.
+
+    Args:
+        media_pool (resolve.MediaPool): Media pool to import to.
+        file_infos (list[dict]): 'FilePath' of each media, with
+            'StartIndex' and 'EndIndex' for an image sequence, whose
+            'FilePath' has a printf frame token, e.g. 'plate.%04d.exr'.
+
+    Returns:
+        list[Optional[resolve.MediaPoolItem]]: Item per input, None when
+            Resolve did not import it.
+    """
+    output = [None] * len(file_infos)
+    pending = list(range(len(file_infos)))
+    while pending:
+        indexes_by_key = {}
+        next_pending = []
+        for index in pending:
+            key = _get_import_key(file_infos[index])
+            if key in indexes_by_key:
+                next_pending.append(index)
+            else:
+                indexes_by_key[key] = index
+        pending = next_pending
+
+        movies = []
+        sequences = []
+        for index in indexes_by_key.values():
+            file_info = file_infos[index]
+            if "StartIndex" in file_info:
+                sequences.append(index)
+            else:
+                movies.append(index)
+
+        for indexes, media in (
+            (movies, [file_infos[index]["FilePath"] for index in movies]),
+            (sequences, [file_infos[index] for index in sequences]),
+        ):
+            if not indexes:
+                continue
+            unmatched_items = []
+            unmatched_indexes = set(indexes)
+            for item in media_pool.ImportMedia(media) or []:
+                key = os.path.normcase(
+                    os.path.normpath(item.GetClipProperty("File Path"))
+                )
+                index = indexes_by_key.get(key)
+                if index in unmatched_indexes:
+                    output[index] = item
+                    unmatched_indexes.remove(index)
+                else:
+                    unmatched_items.append(item)
+            # When Resolve reports another path than the input, a single
+            #   input can still only be that item.
+            if len(unmatched_indexes) == 1 and len(unmatched_items) == 1:
+                output[unmatched_indexes.pop()] = unmatched_items[0]
+    return output
+
+
 def export_timeline_otio_native(timeline, filepath):
     """Get timeline otio filepath.
 

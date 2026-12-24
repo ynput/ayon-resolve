@@ -12,7 +12,9 @@ from ayon_core.lib.transcoding import (
 from ayon_core.pipeline.load import (
     LoadItem,
     LoadItemResult,
+    RemoveItem,
     RepresentationContext,
+    UpdateItem,
 )
 
 from ayon_resolve.api import lib, plugin
@@ -208,16 +210,15 @@ class LoadClip(plugin.ResolveLoadPlugin):
                 output[index] = media_pool_item
         return output
 
-    def update(self, items):
+    def update(self, items: list[UpdateItem]) -> list[LoadItemResult]:
         results: list[Optional[LoadItemResult]] = [None] * len(items)
-        containers = [container for container, _ in items]
-        timeline_items = self.get_items(containers)
+        timeline_items = self.get_items([item.container for item in items])
 
         loaders = {}
         for index, (item, timeline_item) in enumerate(
             zip(items, timeline_items)
         ):
-            container, context = item
+            container = item.container
             if timeline_item is None:
                 results[index] = LoadItemResult(
                     item,
@@ -227,23 +228,23 @@ class LoadClip(plugin.ResolveLoadPlugin):
                     ),
                 )
                 continue
-            loaders[index] = plugin.ClipLoader(context, {})
+            loaders[index] = plugin.ClipLoader(item.context, {})
 
         media_pool_items = self._get_media_pool_items(
             items,
-            {index: items[index][1] for index in loaders},
+            {index: items[index].context for index in loaders},
             loaders,
             results,
         )
         latest_version_ids = self.get_latest_version_ids([
-            items[index][1] for index in media_pool_items
+            items[index].context for index in media_pool_items
         ])
 
         # Media pool items of the updated clips, removed when unused
         previous_media = {}
         for index, media_pool_item in media_pool_items.items():
             item = items[index]
-            container, context = item
+            container, context = item.container, item.context
             timeline_item = timeline_items[index]
             try:
                 previous = timeline_item.GetMediaPoolItem()
@@ -308,8 +309,8 @@ class LoadClip(plugin.ResolveLoadPlugin):
         else:
             timeline_item.SetClipColor(self.clip_color)
 
-    def remove(self, containers):
-        timeline_items = self.get_items(containers)
+    def remove(self, items: list[RemoveItem]) -> list[LoadItemResult]:
+        timeline_items = self.get_items([item.container for item in items])
         found_items = [item for item in timeline_items if item is not None]
         media_pool_items = {}
         for timeline_item in found_items:
@@ -341,17 +342,17 @@ class LoadClip(plugin.ResolveLoadPlugin):
         self._remove_unused_media(media_pool_items.values())
 
         results = []
-        for container, timeline_item in zip(containers, timeline_items):
+        for item, timeline_item in zip(items, timeline_items):
             if timeline_item is None:
                 results.append(LoadItemResult(
-                    container,
+                    item,
                     error=(
-                        f"Timeline item of container '{container.label}'"
+                        f"Timeline item of container '{item.container.label}'"
                         " was not found in the current timeline"
                     ),
                 ))
             else:
-                results.append(LoadItemResult(container))
+                results.append(LoadItemResult(item))
         return results
 
     @staticmethod
